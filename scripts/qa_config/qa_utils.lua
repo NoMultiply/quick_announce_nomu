@@ -5,6 +5,7 @@ local CYCLES = {
     PORKLAND = { "temperate", "humid", "lush" },
     BWB = { "tranquil", "frost", "verdant", "umbral" },
 }
+
 local RATES = {
     autumn = { .25, 1 }, winter = { .25, 1 }, spring = { 3, 3.75 }, summer = { .1, .5 },
     mild = { 0, .1 }, wet = { 3, 3.75 }, green = { 3, 3.75 }, dry = { 0, -.2 },
@@ -12,18 +13,29 @@ local RATES = {
     tranquil = { .25, 1 }, frost = { .25, 1 }, verdant = { 3, 3.75 }, umbral = { .1, .5 },
 }
 
-local WEATHER_FIELDS = { "moisture", "moisturefloor", "moistureceil", "moisturerate",
-    "peakprecipitationrate", "precipmode", "preciptype" }
-local HURRICANE_FIELDS = { "hurricane", "hurricane_timer", "hurricane_duration", "hurricanetease_start" }
+local WEATHER_FIELDS = {
+    "moisture", "moisturefloor", "moistureceil", "moisturerate",
+    "peakprecipitationrate", "precipmode", "preciptype"
+}
+
+local HURRICANE_FIELDS = {
+    "hurricane", "hurricane_timer", "hurricane_duration", "hurricanetease_start"
+}
 
 local function IsNumber(value)
     return type(value) == "number" and value == value and math.abs(value) < math.huge
 end
 
+local function GetUpvalue(fn, name)
+    if type(fn) ~= "function" or not Upvaluehelper then return nil end
+    return Upvaluehelper.GetUpvalue(fn, name)
+end
+
 local function ReadNet(fn, name)
-    if type(fn) ~= "function" then return end
-    local value = Upvaluehelper.GetUpvalue(fn, name)
-    if value and type(value.value) == "function" then return value:value() end
+    local value = GetUpvalue(fn, name)
+    if value and type(value.value) == "function" then
+        return value:value()
+    end
 end
 
 -- 选择当前世界的天气组件，读取原始同步值，避免调试文本取整造成误差
@@ -53,14 +65,17 @@ local function ReadWeather(world)
             data[key] = ReadNet(fn, "_" .. key)
         end
     end
-    data.modes = Upvaluehelper.GetUpvalue(fn, "PRECIP_MODES")
-    data.types = Upvaluehelper.GetUpvalue(fn, "PRECIP_TYPES")
+    data.modes = GetUpvalue(fn, "PRECIP_MODES")
+    data.types = GetUpvalue(fn, "PRECIP_TYPES")
     return data
 end
 
 -- 同时供降雨和海难停雨预测使用；直接读取时钟上值，不调用 GetDebugString
 local function ReadSeasons(world)
-    local state = TheWorld.state
+    local state = TheWorld and TheWorld.state
+    local components = TheWorld and TheWorld.net and TheWorld.net.components
+    if not (state and components) then return end
+
     local cycle, clock = CYCLES.SURFACE, "default"
     if world == "SHIPWRECKED" or world == "VOLCANO" then
         cycle, clock = CYCLES.SHIPWRECKED, "tropical"
@@ -71,10 +86,11 @@ local function ReadSeasons(world)
         cycle = CYCLES.BWB
     end
 
-    local component = TheWorld.net.components.seasons
+    local component = components.seasons
     local fn = component and (component["GetDebugString_" .. clock] or component.GetDebugString)
     if type(fn) ~= "function" then return end
-    local names = Upvaluehelper.GetUpvalue(fn, "SEASON_NAMES")
+
+    local names = GetUpvalue(fn, "SEASON_NAMES")
     local index = ReadNet(fn, "_season")
     local season = names and index and names[index] or state.season
     local remaining = ReadNet(fn, "_remainingdaysinseason") or state.remainingdaysinseason
@@ -83,16 +99,22 @@ local function ReadSeasons(world)
         total = remaining and remaining / (1 - state.seasonprogress)
     end
     if season ~= state.season then return end -- 时钟与当前世界不匹配时不跨天外推
+
     local elapsed = ReadNet(fn, "_elapseddaysinseason") or state.elapseddaysinseason
     if not IsNumber(total) or total <= 0 or not IsNumber(remaining) or not IsNumber(elapsed) then return end
+
     local lengths, count, onlyseason = {}, 0, nil
     for _, name in ipairs(cycle) do
         lengths[name] = state[name .. "length"]
-        if IsNumber(lengths[name]) and lengths[name] > 0 then count, onlyseason = count + 1, name end
+        if IsNumber(lengths[name]) and lengths[name] > 0 then
+            count, onlyseason = count + 1, name
+        end
     end
+
     -- mode/premode 没有直接同步；根据网络中的永久标记与启用季节推断常规配置
     local endless = ReadNet(fn, "_endlessdaysinseason")
     if type(endless) ~= "boolean" then return end -- 不把未知的永久模式当成循环模式
+
     local mode = "cycle"
     local premode = not endless and count == 1 and onlyseason ~= season
     if endless then
@@ -100,8 +122,11 @@ local function ReadSeasons(world)
     elseif premode then
         mode = "endless"
     end
-    return { season = season, total = total, remaining = remaining, elapsed = elapsed,
-        lengths = lengths, cycle = cycle, mode = mode, premode = premode }
+
+    return {
+        season = season, total = total, remaining = remaining, elapsed = elapsed,
+        lengths = lengths, cycle = cycle, mode = mode, premode = premode
+    }
 end
 
 -- 跳过长度为 0 的季节；缺少长度时不继续猜测
@@ -125,6 +150,7 @@ local function BaseRate(season, elapsed, remaining, total, lengths, world)
     if not limits then return end
     if world == "SURFACE" and season == "winter" and elapsed == 2 then return 50, true end
     if season == "green" and elapsed <= 5 then return 0 end
+
     local progress = 1 - remaining / total
     if season == "green" then
         local length = lengths.green
@@ -138,16 +164,20 @@ end
 
 -- 预告风暴剩余秒数：0 表示客户端无法确认，math.huge 表示当前季节无需考虑
 local function TeaseTime(data, seasons)
-    if not seasons or seasons.season ~= "mild" then return math.huge end
+    if not seasons or seasons.season ~= "mild" or not (TheWorld and TheWorld.state) then
+        return math.huge
+    end
     local percent = data.hurricanetease_start
     local minimum = TUNING.HURRICANE_TEASE_PERCENT_START_MIN
     if not IsNumber(percent) or percent <= 0 or not IsNumber(minimum) then return 0 end
+
     local function TriggerDay(p)
         if seasons.mode == "cycle" or seasons.premode then
             return math.ceil((seasons.elapsed + seasons.remaining) * p)
         end
         return p < 1 and math.ceil(10000 * p / (1 - p)) or math.huge
     end
+
     -- 已触发标记不在客户端同步；过了最早可能触发日后，非零日期也可能是已用过的重抽日期
     if seasons.elapsed >= TriggerDay(minimum) then return 0 end
     return math.max(0, (TriggerDay(percent) - seasons.elapsed - TheWorld.state.time) * TUNING.TOTAL_DAY_TIME)
@@ -183,36 +213,40 @@ GLOBAL.QA_UTILS = {
     GetWorldType = function()
         if not GLOBAL.TheWorld then return "SURFACE" end
         return GLOBAL.TheWorld:HasTag("porkland") and "PORKLAND"
-        or GLOBAL.TheWorld:HasTag("island") and "SHIPWRECKED"
-        or GLOBAL.TheWorld:HasTag("volcano") and "VOLCANO"
-        or GLOBAL.TheWorld:HasTag("cave") and "CAVES"
-        or "SURFACE"
+            or GLOBAL.TheWorld:HasTag("island") and "SHIPWRECKED"
+            or GLOBAL.TheWorld:HasTag("volcano") and "VOLCANO"
+            or GLOBAL.TheWorld:HasTag("cave") and "CAVES"
+            or "SURFACE"
     end,
 
     GetWorldLocalizedName = function()
         local world = GLOBAL.QA_UTILS.GetWorldType()
-        local dict = GLOBAL.STRINGS.DEFAULT_NOMU_QA.WORLD_TEMPERATURE_AND_RAIN.MAPPINGS.DEFAULT.WORLD
-        return dict and dict[world] or "未知"
+        local default_qa = GLOBAL.STRINGS.DEFAULT_NOMU_QA
+        local dict = default_qa and default_qa.WORLD_TEMPERATURE_AND_RAIN
+            and default_qa.WORLD_TEMPERATURE_AND_RAIN.MAPPINGS
+            and default_qa.WORLD_TEMPERATURE_AND_RAIN.MAPPINGS.DEFAULT
+            and default_qa.WORLD_TEMPERATURE_AND_RAIN.MAPPINGS.DEFAULT.WORLD
+        return (dict and dict[world]) or (GLOBAL.STRINGS.NOMU_QA and GLOBAL.STRINGS.NOMU_QA.UNKNOWN_VALUE) or "未知"
     end,
+
     -- 孢子雾预测
     PredictFungusFog = function()
-        if not GLOBAL.TheWorld then
-            return false, -1
-        end
-        local fungusfog = GLOBAL.TheWorld.net and GLOBAL.TheWorld.net.components.fungusfog
+        local fungusfog = GLOBAL.TheWorld and GLOBAL.TheWorld.net and GLOBAL.TheWorld.net.components
+            and GLOBAL.TheWorld.net.components.fungusfog
         if not fungusfog then
             return false, -1
         end
 
         local is_active = fungusfog.net_fungusfogactive and fungusfog.net_fungusfogactive:value() or false
         local cd = fungusfog.net_fungusfogcd and fungusfog.net_fungusfogcd:value() or -1
-
         return is_active, cd
     end,
 
     -- 降雨预测：读取同步值 → 逐日累积水分 → 检查特殊事件，第四返回值表示暂无法预测
     PredictRainStart = function()
         local world = GLOBAL.QA_UTILS.GetWorldType()
+        if not (TheWorld and TheWorld.state) then return world, nil, false, true end
+
         local data = ReadWeather(world)
         if not data or not data.modes then return world, nil, false, true end
         if data.precipmode == data.modes.never then return world, nil, false end
@@ -223,6 +257,7 @@ GLOBAL.QA_UTILS = {
             or not IsNumber(data.moisturerate) or not IsNumber(data.moisturefloor) then
             return world, nil, false, true
         end
+
         local seasons = ReadSeasons(world)
         local seconds
         local needed = data.moistureceil - data.moisture
@@ -244,7 +279,7 @@ GLOBAL.QA_UTILS = {
             local floor = (world == "SHIPWRECKED" or world == "VOLCANO") and data.moisturefloor or 0
             local totalseconds = 0
 
-            if not multiplier or IsNumber(multiplier) and multiplier >= 0 then
+            if not multiplier or (IsNumber(multiplier) and multiplier >= 0) then
                 for _ = 1, 1024 do
                     if rate > 0 and needed <= rate * duration then
                         seconds = totalseconds + needed / rate
@@ -261,7 +296,9 @@ GLOBAL.QA_UTILS = {
                             if season == "aporkalypse" then break end
                             season = NextSeason(seasons, season)
                             if not season or season == "mild" then break end -- 下一轮温和季风暴日期未知
-                            total = mode == "endless" and 20 or seasons.lengths[season]
+                            local next_total = mode == "endless" and 20 or seasons.lengths[season]
+                            if not IsNumber(next_total) or next_total <= 0 then break end
+                            total = next_total
                             remaining, elapsed, premode = total, 0, false
                         end
                     elseif mode == "endless" and remaining > 10 then
@@ -287,34 +324,45 @@ GLOBAL.QA_UTILS = {
         -- 普通积水算完后，再处理会改变下一场雨时间的风暴或灾变
         if world == "SHIPWRECKED" or world == "VOLCANO" then
             local tease = TeaseTime(data, seasons)
-            if tease == 0 then seconds = nil
-            elseif tease < math.huge then seconds = math.min(seconds or math.huge, tease) end
+            if tease == 0 then
+                seconds = nil
+            elseif tease < math.huge then
+                seconds = math.min(seconds or math.huge, tease)
+            end
             if not seasons then seconds = nil end
         elseif world == "PORKLAND" and seconds then
-            local apocalypse = TheWorld.net.components.aporkalypse
+            local apocalypse = TheWorld.net and TheWorld.net.components and TheWorld.net.components.aporkalypse
             local untilapocalypse = apocalypse and ReadNet(apocalypse.OnUpdate, "_timeuntilaporkalypse")
-            if not IsNumber(untilapocalypse) or untilapocalypse <= seconds and seasons and seasons.season ~= "aporkalypse" then
+            if not IsNumber(untilapocalypse) or (untilapocalypse <= seconds and seasons and seasons.season ~= "aporkalypse") then
                 seconds = nil
             end
         end
+
         return world, seconds, IsNumber(seconds), not IsNumber(seconds)
     end,
 
     -- 停雨预测：先判断玻璃雨和飓风，再计算普通降水的耗水时间
     PredictRainStop = function()
         local world = GLOBAL.QA_UTILS.GetWorldType()
+        if not (TheWorld and TheWorld.state) then return world end
+
         local data = ReadWeather(world)
-        if not data or not data.modes or data.precipmode ~= data.modes.dynamic or not data.types then return world end
+        if not data or not data.modes or data.precipmode ~= data.modes.dynamic or not data.types then
+            return world
+        end
+
         if data.types.lunarhail and data.preciptype == data.types.lunarhail then
             local level = ReadNet(data.fn, "_lunarhaillevel")
-            local floor = Upvaluehelper.GetUpvalue(data.fn, "LUNAR_HAIL_FLOOR")
-            local rates = Upvaluehelper.GetUpvalue(data.fn, "LUNAR_HAIL_EVENT_RATE")
+            local floor = GetUpvalue(data.fn, "LUNAR_HAIL_FLOOR")
+            local rates = GetUpvalue(data.fn, "LUNAR_HAIL_EVENT_RATE")
             if IsNumber(level) and IsNumber(floor) and rates and IsNumber(rates.DURATION) and rates.DURATION > 0 then
                 return world, math.max(0, (level - floor) / rates.DURATION)
             end
             return world
         end
+
         if data.preciptype == data.types.none then return world end
+
         local seasons, boundary, nextseason
         if world == "SHIPWRECKED" or world == "VOLCANO" then
             seasons = ReadSeasons(world)
@@ -330,21 +378,29 @@ GLOBAL.QA_UTILS = {
                     boundary = math.max(0, (seasons.remaining - TheWorld.state.time) * TUNING.TOTAL_DAY_TIME)
                 end
             end
+
             if data.hurricane then
-                if not IsNumber(data.hurricane_duration) or not IsNumber(data.hurricane_timer) then return world end
+                if not IsNumber(data.hurricane_duration) or not IsNumber(data.hurricane_timer) then
+                    return world
+                end
                 local seconds = math.max(0, data.hurricane_duration - data.hurricane_timer)
                 if nextseason ~= "wet" then seconds = math.min(seconds, boundary) end
                 return world, seconds
             end
         end
+
         if not IsNumber(data.moisture) or not IsNumber(data.moisturefloor) or not IsNumber(data.moistureceil)
             or data.moistureceil <= data.moisturefloor or not IsNumber(data.peakprecipitationrate)
-            or data.peakprecipitationrate <= 0 then return world end
+            or data.peakprecipitationrate <= 0 then
+            return world
+        end
+
         -- 普通雨：水分降至下限就停雨，使用 256 段积分求耗水时间
         local range = data.moistureceil - data.moisturefloor
         local moisturefraction = math.min(1, (data.moisture - data.moisturefloor) / range)
         local peak = data.peakprecipitationrate
         local seconds = 0
+
         if moisturefraction > 0 then
             if peak <= .1 then
                 seconds = moisturefraction * range / (peak * 10) -- 微雨全程按峰值匀速耗水
@@ -358,30 +414,44 @@ GLOBAL.QA_UTILS = {
                 seconds = sum * step / 3 * range / 10 -- 耗水速率为雨势 × 10
             end
         end
+
         if world == "SHIPWRECKED" or world == "VOLCANO" then
             -- 若普通雨会被风暴接管，原耗水曲线不能继续用于停雨预测
             if seasons.season == "wet" or TeaseTime(data, seasons) <= seconds
-                or nextseason == "wet" and boundary <= seconds then return world end
+                or (nextseason == "wet" and boundary <= seconds) then
+                return world
+            end
         end
+
         return world, seconds
     end,
-    -- 格式化降雨时间
+
+    -- 格式化降雨时间（带数值安全兜底）
     FormatSeconds = function(total_seconds)
-        local d = TheWorld.state.cycles + 1 + TheWorld.state.time + (total_seconds / TUNING.TOTAL_DAY_TIME)
+        if not IsNumber(total_seconds) then total_seconds = 0 end
+        total_seconds = math.max(0, total_seconds)
+        local cycles = (TheWorld and TheWorld.state and TheWorld.state.cycles) or 0
+        local time = (TheWorld and TheWorld.state and TheWorld.state.time) or 0
+        local d = cycles + 1 + time + (total_seconds / TUNING.TOTAL_DAY_TIME)
         local m = math.floor(total_seconds / 60)
-        local s = total_seconds % 60
+        local s = math.floor(total_seconds % 60)
         return string.format('%.2f', d), string.format('%d', m), string.format('%d', s)
     end,
-    -- 从hover里提取信息
+
+    -- 从 hover 里提取信息
     ParseHoverText = function(start_line, end_line, exclude, min_length)
-        local text = ThePlayer and ThePlayer.HUD and ThePlayer.HUD.controls and ThePlayer.HUD.controls.hover and ThePlayer.HUD.controls.hover.text and ThePlayer.HUD.controls.hover.text.shown and ThePlayer.HUD.controls.hover.text:GetString() or ''
+        local hover = ThePlayer and ThePlayer.HUD and ThePlayer.HUD.controls and ThePlayer.HUD.controls.hover
+        local text = (hover and hover.text and hover.text.shown and hover.text:GetString()) or ''
         local lines = string.split(text, '\n')
         local rs = {}
         if end_line and end_line < 0 then
             end_line = end_line + #lines
         end
         for idx, line in ipairs(lines) do
-            if (start_line == nil or idx >= start_line) and (end_line == nil or idx <= end_line) and (exclude == nil or line:find(exclude) == nil) and (min_length == nil or #line >= min_length) then
+            if (start_line == nil or idx >= start_line)
+                and (end_line == nil or idx <= end_line)
+                and (exclude == nil or line:find(exclude, 1, true) == nil)
+                and (min_length == nil or #line >= min_length) then
                 table.insert(rs, line)
             end
         end
@@ -392,30 +462,27 @@ GLOBAL.QA_UTILS = {
 ------------------------------------------------------------------------------------------------------------------------
 
 AddComponentPostInit('clock', function(clock)
+    if not TheWorld then return end
     local SW = TheWorld:HasTag("island") or TheWorld:HasTag("volcano")
     local HAM = TheWorld:HasTag("porkland")
     local oldGetDebugString = SW and clock.GetDebugString_tropical or HAM and clock.GetDebugString_plateau or clock.GetDebugString
     local oldDump = SW and clock.Dump_tropical or HAM and clock.Dump_plateau or clock.Dump
 
-    local value
-    value = Upvaluehelper.GetUpvalue(oldGetDebugString, '_phase')
-    local _phase
-    clock._phase = value
-    _phase = value
+    local _phase = GetUpvalue(oldGetDebugString, '_phase')
+    local _remainingtimeinphase = GetUpvalue(oldGetDebugString, '_remainingtimeinphase')
+    clock._phase = _phase
+    clock._remainingtimeinphase = _remainingtimeinphase
 
-    local _remainingtimeinphase
-    value = Upvaluehelper.GetUpvalue(oldGetDebugString, '_remainingtimeinphase')
-    clock._remainingtimeinphase = value
-    _remainingtimeinphase = value
-
-    local _segs = Upvaluehelper.GetUpvalue(oldDump, '_segs')
-    local _totaltimeinphase = Upvaluehelper.GetUpvalue(oldDump,'_totaltimeinphase')
+    local _segs = GetUpvalue(oldDump, '_segs')
+    local _totaltimeinphase = GetUpvalue(oldDump, '_totaltimeinphase')
 
     if _totaltimeinphase and _remainingtimeinphase and _segs and _phase then
         clock.CalcRemainTimeOfDay = function()
             local time_of_day = _totaltimeinphase:value() - _remainingtimeinphase:value()
             for i = 1, _phase:value() - 1 do
-                time_of_day = time_of_day + _segs[i]:value() * TUNING.SEG_TIME
+                if _segs[i] then
+                    time_of_day = time_of_day + _segs[i]:value() * TUNING.SEG_TIME
+                end
             end
             return TUNING.TOTAL_DAY_TIME - time_of_day
         end
@@ -424,36 +491,17 @@ end)
 
 AddComponentPostInit('nightmareclock', function(clock)
     local oldOnUpdate = clock.OnUpdate
-    local name, value
+    if type(oldOnUpdate) ~= "function" then return end
 
-    local _remainingtimeinphase
-    name, value = debug.getupvalue(oldOnUpdate, 1)
-    if name == '_remainingtimeinphase' then
-        _remainingtimeinphase = value
-    end
+    local _remainingtimeinphase = GetUpvalue(oldOnUpdate, '_remainingtimeinphase')
+    local _phase = GetUpvalue(oldOnUpdate, '_phase')
+    local PHASE_NAMES = GetUpvalue(oldOnUpdate, 'PHASE_NAMES')
+    local _totaltimeinphase = GetUpvalue(oldOnUpdate, '_totaltimeinphase')
 
-    local _phase
-    name, value = debug.getupvalue(oldOnUpdate, 4)
-    if name == '_phase' then
-        _phase = value
-    end
-
-    local PHASE_NAMES
-    name, value = debug.getupvalue(oldOnUpdate, 5)
-    if name == 'PHASE_NAMES' then
-        PHASE_NAMES = value
-    end
-
-    local _totaltimeinphase
-    name, value = debug.getupvalue(oldOnUpdate, 7)
-    if name == '_totaltimeinphase' then
-        _totaltimeinphase = value
-    end
-
-    if _remainingtimeinphase and _phase and _totaltimeinphase and PHASE_NAMES then
+    if _remainingtimeinphase and _phase and _totaltimeinphase and PHASE_NAMES and TheWorld then
         function TheWorld:GetNightmareData()
             return {
-                phase = PHASE_NAMES[_phase:value()],
+                phase = PHASE_NAMES[_phase:value()] or "calm",
                 remain = _remainingtimeinphase:value(),
                 total = _totaltimeinphase:value()
             }
@@ -466,6 +514,8 @@ AddClassPostConstruct("widgets/badge", function(self)
     function self:SetPercent(percent, max_health, ...)
         self.nomu_percent = percent
         self.nomu_max = max_health
-        oldSetPercent(self, percent, max_health, ...)
+        if oldSetPercent then
+            return oldSetPercent(self, percent, max_health, ...)
+        end
     end
 end)
