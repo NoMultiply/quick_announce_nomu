@@ -369,6 +369,7 @@ GLOBAL.STRINGS.DEFAULT_NOMU_QA = {
                 WORDS = {
                     APPROACH = '，{WEATHER}：第{DAYS}天（还剩：{MINUTES}分{SECONDS}秒）',
                     NONE = '，{WEATHER}尚未接近',
+                    UNKNOWN = '，{WEATHER}时间暂时无法预测',
                     ACTIVE = '，正处于{WEATHER}中',
                     STOP_RAIN = '，放晴：第{DAYS}天（还剩：{MINUTES}分{SECONDS}秒）',
                 },

@@ -48,6 +48,7 @@ GLOBAL.STRINGS.CAT_NOMU_QA = {
                 WORDS = {
                     APPROACH = '，{WEATHER}第 {DAYS} 天来（剩：{MINUTES}分{SECONDS}秒）',
                     NONE = '，肉垫预报{WEATHER}还没来',
+                    UNKNOWN = '，{WEATHER}时间暂时无法预测喵',
                     ACTIVE = '，正陷在{WEATHER}中',
                     STOP_RAIN = '，第 {DAYS} 天放晴（剩：{MINUTES}分{SECONDS}秒）',
                 },

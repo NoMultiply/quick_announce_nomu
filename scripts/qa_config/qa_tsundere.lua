@@ -48,6 +48,7 @@ GLOBAL.STRINGS.TSUNDERE_NOMU_QA = {
                 WORDS = {
                     APPROACH = '，{WEATHER}将在第{DAYS}天到来（还剩：{MINUTES}分{SECONDS}秒），自己记得准备',
                     NONE = '，{WEATHER}暂时还没来，稍微放松一下也可以',
+                    UNKNOWN = '，{WEATHER}时间暂时无法预测',
                     ACTIVE = '，现在正处于烦人的{WEATHER}中',
                     STOP_RAIN = '，将在第{DAYS}天放晴（还剩：{MINUTES}分{SECONDS}秒），快出去干活',
                 },

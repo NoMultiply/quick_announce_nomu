@@ -48,6 +48,7 @@ GLOBAL.STRINGS.CUTE_NOMU_QA = {
                 WORDS = {
                     APPROACH = '，第 {DAYS} 天{WEATHER}（剩：{MINUTES}分{SECONDS}秒）',
                     NONE = '，天空很乖，{WEATHER}还没来',
+                    UNKNOWN = '，{WEATHER}时间暂时无法预测哦',
                     ACTIVE = '，正处于朦胧{WEATHER}中',
                     STOP_RAIN = '，第 {DAYS} 天放晴（剩：{MINUTES}分{SECONDS}秒）',
                 },

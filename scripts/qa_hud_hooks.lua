@@ -455,7 +455,7 @@ function QA.HandleEnvironmentAndTime(HUD, status)
             local is_cave_acid_env = is_cave and (is_acid_raining or TheWorld.state.islunarportalactive == true)
             local is_raining = (TheWorld.state.pop == 1) or (TheWorld.state.israining == true) or is_acid_raining
 
-            local function BuildWeatherBlock(weather_name, is_active, has_approach, total_seconds, stop_seconds)
+            local function BuildWeatherBlock(weather_name, is_active, has_approach, total_seconds, stop_seconds, is_unknown)
                 if is_active then
                     local active_fmt = QA.GetMapping(qa_wtemp, "WORDS", "ACTIVE")
                     local block = active_fmt and GLOBAL.subfmt(active_fmt, { WEATHER = weather_name }) or ""
@@ -467,6 +467,9 @@ function QA.HandleEnvironmentAndTime(HUD, status)
                         end
                     end
                     return block
+                elseif is_unknown then
+                    local unknown_fmt = QA.GetMapping(qa_wtemp, "WORDS", "UNKNOWN")
+                    return unknown_fmt and GLOBAL.subfmt(unknown_fmt, { WEATHER = weather_name }) or ""
                 elseif has_approach and total_seconds ~= nil then
                     local approach_fmt = QA.GetMapping(qa_wtemp, "WORDS", "APPROACH")
                     if approach_fmt then
@@ -492,9 +495,9 @@ function QA.HandleEnvironmentAndTime(HUD, status)
             local weather_status = ""
 
             if not is_raining then
-                local pred_world, total_seconds, rain = GLOBAL.QA_UTILS.PredictRainStart()
+                local pred_world, total_seconds, rain, unknown = GLOBAL.QA_UTILS.PredictRainStart()
                 world_key = pred_world or world_key
-                weather_status = BuildWeatherBlock(weather_name, false, rain, total_seconds)
+                weather_status = BuildWeatherBlock(weather_name, false, rain, total_seconds, nil, unknown)
             else
                 local pred_world, total_seconds = GLOBAL.QA_UTILS.PredictRainStop()
                 world_key = pred_world or world_key
