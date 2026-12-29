@@ -90,14 +90,38 @@ local function FillMissingData(dst, src)
     return changed
 end
 
+local LEGACY_WTEMP_FORMATS = {
+    "START_RAIN", "NO_RAIN", "STOP_RAIN", "START_FOG", "FOGGING", "BWB_CAVE_WEATHER", "TEST"
+}
+
+local function CleanLegacyFields(scheme_data)
+    local wtemp = scheme_data and scheme_data.WORLD_TEMPERATURE_AND_RAIN
+    if type(wtemp) ~= "table" then return end
+
+    if type(wtemp.FORMATS) == "table" then
+        for _, k in ipairs(LEGACY_WTEMP_FORMATS) do
+            wtemp.FORMATS[k] = nil
+        end
+    end
+    if type(wtemp.MAPPINGS) == "table" then
+        for _, char_map in pairs(wtemp.MAPPINGS) do
+            if type(char_map) == "table" then
+                char_map.BWB_WORDS = nil
+            end
+        end
+    end
+end
+
 local function SyncScheme(scheme)
     if not scheme or type(scheme) ~= "table" then return false end
     if not scheme.data or type(scheme.data) ~= "table" then
         scheme.data = DeepCopy(_G.STRINGS.DEFAULT_NOMU_QA)
         return true
     end
+    CleanLegacyFields(scheme.data)
     return FillMissingData(scheme.data, _G.STRINGS.DEFAULT_NOMU_QA)
 end
+_G.NOMU_QA.SyncScheme = SyncScheme
 
 local function GetMergedBuiltin(target_source)
     local merged = DeepCopy(_G.STRINGS.DEFAULT_NOMU_QA)
@@ -117,10 +141,20 @@ _G.NOMU_QA.GetBuiltinSchemes = function()
     }
 end
 
+_G.NOMU_QA.IsBuiltinSchemeName = function(name)
+    if not name then return false end
+    for _, tpl in ipairs(_G.NOMU_QA.GetBuiltinSchemes()) do
+        if tpl.name == name then
+            return true
+        end
+    end
+    return false
+end
+
 _G.NOMU_QA.ApplyScheme = function(scheme)
     if not scheme then return end
-    if not scheme.data then
-        print((_G.STRINGS.NOMU_QA and _G.STRINGS.NOMU_QA.SCHEME_DATA_LOST_MSG))
+    if not scheme.data or type(scheme.data) ~= "table" then
+        print((_G.STRINGS.NOMU_QA and _G.STRINGS.NOMU_QA.SCHEME_DATA_LOST_MSG) or "[NoMu QA] Scheme data lost, restored default.")
         scheme.data = DeepCopy(_G.STRINGS.DEFAULT_NOMU_QA)
     else
         SyncScheme(scheme)
@@ -135,12 +169,18 @@ _G.NOMU_QA.UpdateEscapedCaches = function()
     local data = _G.NOMU_QA.DATA
     data.FORBIDDEN_WORDS_ESCAPED = {}
     for _, word in ipairs(data.FORBIDDEN_WORDS or {}) do
-        if word and word ~= "" then table.insert(data.FORBIDDEN_WORDS_ESCAPED, escape_pattern(word)) end
+        if type(word) == "string" and word ~= "" then
+            table.insert(data.FORBIDDEN_WORDS_ESCAPED, escape_pattern(word))
+        end
     end
     data.REPLACEMENTS_ESCAPED = {}
     for _, rule in ipairs(data.REPLACEMENTS or {}) do
-        if rule.target and rule.target ~= "" then
-            table.insert(data.REPLACEMENTS_ESCAPED, { target = escape_pattern(rule.target), result = rule.result or "" })
+        if type(rule) == "table" and type(rule.target) == "string" and rule.target ~= "" then
+            local safe_result = tostring(rule.result or ""):gsub("%%", "%%%%")
+            table.insert(data.REPLACEMENTS_ESCAPED, {
+                target = escape_pattern(rule.target),
+                result = safe_result
+            })
         end
     end
 end
@@ -160,47 +200,121 @@ _G.NOMU_QA.LoadData = function()
             local run_success, data = _G.RunInSandboxSafe(str)
             if run_success and type(data) == "table" then
                 for k, template_value in pairs(_G.NOMU_QA.DATA) do
-                    if data[k] ~= nil then _G.NOMU_QA.DATA[k] = EnsureDataType(template_value, data[k]) end
+                    if data[k] ~= nil then
+                        _G.NOMU_QA.DATA[k] = EnsureDataType(template_value, data[k])
+                    end
                 end
             end
         end
 
         local BUILTIN_SCHEMES = _G.NOMU_QA.GetBuiltinSchemes()
-        local schemes = _G.NOMU_QA.DATA.SCHEMES
-        if schemes then
-            for i, template in ipairs(BUILTIN_SCHEMES) do
-                if not schemes[i] or schemes[i].name ~= template.name then
-                    local new_scheme = {
-                        name = template.name,
-                        data = DeepCopy(template.source),
-                        version = _G.NOMU_QA.VERSION,
-                        source_template = template.name
-                    }
-                    if not schemes[i] then schemes[i] = new_scheme else table.insert(schemes, i, new_scheme) end
+        local builtin_name_set = {}
+        for _, tpl in ipairs(BUILTIN_SCHEMES) do
+            builtin_name_set[tpl.name] = true
+        end
+
+        local saved_builtin_map = {}
+        local custom_schemes = {}
+        for _, s in ipairs(_G.NOMU_QA.DATA.SCHEMES or {}) do
+            if type(s) == "table" and type(s.name) == "string" and s.name ~= "" then
+                if builtin_name_set[s.name] then
+                    if not saved_builtin_map[s.name] then
+                        saved_builtin_map[s.name] = s
+                    end
                 else
-                    schemes[i].data = DeepCopy(template.source)
-                    schemes[i].name = template.name
-                    schemes[i].source_template = template.name
+                    SyncScheme(s)
+                    table.insert(custom_schemes, s)
                 end
             end
         end
 
+        local rebuilt_schemes = {}
+        local rebuilt_by_name = {}
+        for _, tpl in ipairs(BUILTIN_SCHEMES) do
+            local prev = saved_builtin_map[tpl.name]
+            local builtin_entry = {
+                name = tpl.name,
+                data = DeepCopy(tpl.source),
+                version = _G.NOMU_QA.VERSION,
+                source_template = tpl.name,
+                custom_prefix = prev and prev.custom_prefix or nil,
+                custom_suffix = prev and prev.custom_suffix or nil,
+            }
+            table.insert(rebuilt_schemes, builtin_entry)
+            rebuilt_by_name[tpl.name] = builtin_entry
+        end
+
+        for _, cs in ipairs(custom_schemes) do
+            table.insert(rebuilt_schemes, cs)
+            if not rebuilt_by_name[cs.name] then
+                rebuilt_by_name[cs.name] = cs
+            end
+        end
+
+        _G.NOMU_QA.DATA.SCHEMES = rebuilt_schemes
+
         local current = _G.NOMU_QA.DATA.CURRENT_SCHEME
-        if current then
-            for _, template in ipairs(BUILTIN_SCHEMES) do
-                if current.name == template.name then
-                    current.data = DeepCopy(template.source)
-                    current.source_template = template.name
-                    break
+        if type(current) == "table" and type(current.name) == "string" and rebuilt_by_name[current.name] then
+            local matched = rebuilt_by_name[current.name]
+            if builtin_name_set[current.name] then
+                if current.custom_prefix ~= nil and matched.custom_prefix == nil then
+                    matched.custom_prefix = current.custom_prefix
+                end
+                if current.custom_suffix ~= nil and matched.custom_suffix == nil then
+                    matched.custom_suffix = current.custom_suffix
                 end
             end
-            _G.NOMU_QA.ApplyScheme(current)
+            _G.NOMU_QA.DATA.CURRENT_SCHEME = matched
+        elseif type(current) ~= "table" or type(current.data) ~= "table" then
+            _G.NOMU_QA.DATA.CURRENT_SCHEME = rebuilt_schemes[1]
         end
+
+        _G.NOMU_QA.ApplyScheme(_G.NOMU_QA.DATA.CURRENT_SCHEME)
         _G.NOMU_QA.UpdateEscapedCaches()
     end)
 end
 
 _G.NOMU_QA.SaveData = function()
     _G.NOMU_QA.UpdateEscapedCaches()
-    _G.SavePersistentString(DATA_FILE, _G.DataDumper(_G.NOMU_QA.DATA, nil, true), false, nil)
+
+    local builtin_name_set = {}
+    for _, tpl in ipairs(_G.NOMU_QA.GetBuiltinSchemes()) do
+        builtin_name_set[tpl.name] = true
+    end
+
+    local save_tbl = {}
+    for k, v in pairs(_G.NOMU_QA.DATA) do
+        if k == "FORBIDDEN_WORDS_ESCAPED" or k == "REPLACEMENTS_ESCAPED" then
+        elseif k == "SCHEMES" then
+            local slim_schemes = {}
+            for _, s in ipairs(v or {}) do
+                if type(s) == "table" and type(s.name) == "string" then
+                    if builtin_name_set[s.name] then
+                        table.insert(slim_schemes, {
+                            name = s.name,
+                            custom_prefix = s.custom_prefix,
+                            custom_suffix = s.custom_suffix,
+                        })
+                    else
+                        table.insert(slim_schemes, s)
+                    end
+                end
+            end
+            save_tbl.SCHEMES = slim_schemes
+        elseif k == "CURRENT_SCHEME" then
+            if type(v) == "table" and type(v.name) == "string" and builtin_name_set[v.name] then
+                save_tbl.CURRENT_SCHEME = {
+                    name = v.name,
+                    custom_prefix = v.custom_prefix,
+                    custom_suffix = v.custom_suffix,
+                }
+            else
+                save_tbl.CURRENT_SCHEME = v
+            end
+        else
+            save_tbl[k] = v
+        end
+    end
+
+    _G.SavePersistentString(DATA_FILE, _G.DataDumper(save_tbl, nil, true), false, nil)
 end

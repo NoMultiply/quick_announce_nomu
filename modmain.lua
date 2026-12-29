@@ -111,15 +111,16 @@ function QA.GetContainerSlotStats(container_rep)
 end
 
 function QA.IsDefaultScreen()
-    local active_screen = GLOBAL.TheFrontEnd:GetActiveScreen()
+    local active_screen = GLOBAL.TheFrontEnd and GLOBAL.TheFrontEnd:GetActiveScreen()
     if active_screen and active_screen.IsEditing and active_screen:IsEditing() then
         return false
     end
     local screen = active_screen and active_screen.name or ""
+    local hud = GLOBAL.ThePlayer and GLOBAL.ThePlayer.HUD
     return screen:find("HUD") ~= nil
-        and GLOBAL.ThePlayer ~= nil
-        and not GLOBAL.ThePlayer.HUD:IsChatInputScreenOpen()
-        and not GLOBAL.ThePlayer.HUD.writeablescreen
+        and hud ~= nil
+        and not hud:IsChatInputScreenOpen()
+        and not hud.writeablescreen
 end
 
 function QA.CleanInsightString(clean_info)
@@ -248,6 +249,8 @@ function QA.GetStatementLoc(func_key, sub_key)
 end
 
 function QA.Announce(message, no_whisper, debug_info, statement_loc)
+    if type(message) ~= "string" then return false end
+
     if QA.DATA.ENABLE_REPLACE and QA.DATA.REPLACEMENTS_ESCAPED then
         for _, rule in ipairs(QA.DATA.REPLACEMENTS_ESCAPED) do
             message = message:gsub(rule.target, rule.result)
@@ -276,16 +279,18 @@ function QA.Announce(message, no_whisper, debug_info, statement_loc)
         local scheme_s = active_scheme and (active_scheme.custom_suffix or (active_scheme.data and active_scheme.data.CUSTOM_SUFFIX))
         local suffix = (scheme_s ~= nil and scheme_s ~= "") and scheme_s or ""
 
-        GLOBAL.TheNet:Say(prefix .. " " .. message .. suffix, whisper)
+        GLOBAL.TheNet:Say(prefix .. message .. suffix, whisper)
         sent = true
     end
 
     if QA.DATA.DEBUG_MODE then
         local loc_tag = ""
         if statement_loc and statement_loc ~= "" then
-            local stmt_fmt = DEBUG_STR.STMT_LOC
+            local stmt_fmt = DEBUG_STR.STMT_LOC or "[语句:%s]"
             local stmt_prefix = stmt_fmt:match("^(.-)%%s")
-            loc_tag = statement_loc:find(stmt_prefix, 1, true) and statement_loc or string.format(stmt_fmt, statement_loc)
+            loc_tag = (stmt_prefix and statement_loc:find(stmt_prefix, 1, true))
+                and statement_loc
+                or string.format(stmt_fmt, statement_loc)
         end
 
         local final_debug_str = (loc_tag ~= "" and (loc_tag .. " ") or "") .. (debug_info or "")
@@ -302,7 +307,7 @@ function QA.Announce(message, no_whisper, debug_info, statement_loc)
 
         if final_debug_str ~= "" then
             print("==================================================")
-            print(DEBUG_STR.INFO_PREFIX .. final_debug_str)
+            print((DEBUG_STR.INFO_PREFIX or "") .. final_debug_str)
         end
     end
 
@@ -310,14 +315,18 @@ function QA.Announce(message, no_whisper, debug_info, statement_loc)
 end
 
 function QA.GetMapping(qa_scheme, category, key)
+    if not (qa_scheme and qa_scheme.MAPPINGS) then return nil end
+
     local prefab = GLOBAL.ThePlayer and GLOBAL.ThePlayer.prefab and GLOBAL.ThePlayer.prefab:upper() or "DEFAULT"
     if QA.DATA.CHARACTER_SPECIFIC
         and qa_scheme.MAPPINGS[prefab]
         and qa_scheme.MAPPINGS[prefab][category]
-        and qa_scheme.MAPPINGS[prefab][category][key] then
+        and qa_scheme.MAPPINGS[prefab][category][key] ~= nil then
         return qa_scheme.MAPPINGS[prefab][category][key]
     end
-    return qa_scheme.MAPPINGS.DEFAULT[category][key]
+
+    local default_cat = qa_scheme.MAPPINGS.DEFAULT and qa_scheme.MAPPINGS.DEFAULT[category]
+    return default_cat and default_cat[key] or nil
 end
 
 function QA.GetSymbolString(qa_scheme)
@@ -329,6 +338,12 @@ function QA.GetSymbolString(qa_scheme)
 end
 
 function QA.AnnounceBadge(qa_scheme, current, max, category, qa_key, custom_fmt_key)
+    if not (qa_scheme and qa_scheme.FORMATS) then return false end
+
+    local fmt_key = custom_fmt_key or "DEFAULT"
+    local fmt = qa_scheme.FORMATS[fmt_key] or qa_scheme.FORMATS.DEFAULT
+    if not fmt then return false end
+
     local fmts = {
         CURRENT = math.floor(current + 0.5),
         MAX = max,
@@ -336,9 +351,8 @@ function QA.AnnounceBadge(qa_scheme, current, max, category, qa_key, custom_fmt_
         SYMBOL = QA.GetSymbolString(qa_scheme),
     }
 
-    local fmt_key = custom_fmt_key or "DEFAULT"
     local stmt_loc = qa_key and QA.GetStatementLoc(qa_key, fmt_key) or nil
-    return QA.Announce(GLOBAL.subfmt(qa_scheme.FORMATS[fmt_key] or qa_scheme.FORMATS.DEFAULT, fmts), nil, nil, stmt_loc)
+    return QA.Announce(GLOBAL.subfmt(fmt, fmts), nil, nil, stmt_loc)
 end
 
 function QA.GetCategory(thresholds, percent)
@@ -352,7 +366,7 @@ end
 local SHOW_ME_CACHE = nil
 
 local function IsBannedShowMeLine(str, target_name)
-    if str == target_name or str:find("󰀉") then
+    if str == target_name or str:find("󰀉", 1, true) then
         return true
     end
 
@@ -371,7 +385,7 @@ local function IsBannedShowMeLine(str, target_name)
     local filters = QA.DATA.ENABLE_SHOWME_FILTER and QA.DATA.SHOWME_FILTERS
     if filters then
         for _, bad_word in ipairs(filters) do
-            if bad_word ~= "" and str:find(bad_word) then
+            if bad_word ~= "" and str:find(bad_word, 1, true) then
                 return true
             end
         end
@@ -449,15 +463,18 @@ function QA.GetShowMeString(target, qa_scheme, start_line, end_line, p3, p4)
     end
 
     if #filtered > 0 then
+        local show_me_fmt = QA.GetMapping(qa_scheme, "WORDS", "SHOW_ME")
+        if not show_me_fmt then return "" end
+
         local joined_str = ""
         for _, line in ipairs(filtered) do
             local add = (joined_str == "" and "" or ", ") .. line
             if #joined_str + #add > 125 then
-                return GLOBAL.subfmt(QA.GetMapping(qa_scheme, "WORDS", "SHOW_ME"), { SHOW_ME = joined_str .. "..." })
+                return GLOBAL.subfmt(show_me_fmt, { SHOW_ME = joined_str .. "..." })
             end
             joined_str = joined_str .. add
         end
-        return GLOBAL.subfmt(QA.GetMapping(qa_scheme, "WORDS", "SHOW_ME"), { SHOW_ME = joined_str })
+        return GLOBAL.subfmt(show_me_fmt, { SHOW_ME = joined_str })
     end
 
     return ""
@@ -488,7 +505,9 @@ local function ToggleQAPanel()
 end
 
 local key_toggle = GetModConfigData("announcekey_toggle")
-TheInput:AddKeyUpHandler(key_toggle, ToggleQAPanel)
+if key_toggle then
+    TheInput:AddKeyUpHandler(key_toggle, ToggleQAPanel)
+end
 
 -- 群鸟绘卷快捷图标集成
 local QUNNIAO_ON = ModManager:GetMod("workshop-3161117403") ~= nil
@@ -542,13 +561,29 @@ if QUNNIAO_ON then
 end
 
 -- 世界实体目标查找
+local function IsValidDirectEntity(ent)
+    return ent ~= nil and ent:IsValid()
+        and not ent:HasTag("NOCLICK")
+        and not ent:HasTag("FX")
+        and not ent:HasTag("DECOR")
+end
+
+local function IsSpecialWorldEntity(v)
+    return v.prefab == "oasislake"
+        or v.prefab == "icefishing_hole"
+        or v.prefab == "oceanwhirlbigportal"
+        or v.prefab == "willow_ember"
+        or (v.prefab and string.find(v.prefab, "sinkhole"))
+        or v:HasTag("underwater_salvageable")
+        or (v:HasTag("oceanfishable") and v:HasTag("oceanfishinghookable"))
+end
+
 local function FindWorldTargetEntity()
     local TheInput = GLOBAL.TheInput
-    local entity = GLOBAL.ConsoleWorldEntityUnderMouse and GLOBAL.ConsoleWorldEntityUnderMouse()
-        or TheInput:GetWorldEntityUnderMouse()
-
-    if entity and (entity:HasTag("NOCLICK") or entity:HasTag("FX") or entity:HasTag("DECOR")) then
-        entity = nil
+    local entity = TheInput:GetWorldEntityUnderMouse()
+    if not IsValidDirectEntity(entity) then
+        local console_ent = GLOBAL.ConsoleWorldEntityUnderMouse and GLOBAL.ConsoleWorldEntityUnderMouse() or nil
+        entity = IsValidDirectEntity(console_ent) and console_ent or nil
     end
 
     if not entity then
@@ -561,32 +596,30 @@ local function FindWorldTargetEntity()
             nil,
             { "INLIMBO", "player" }
         )
-        local fuzzy_entity = nil
+        local best_special, best_special_dist = nil, math.huge
+        local best_fuzzy, best_fuzzy_dist = nil, math.huge
 
         for _, v in ipairs(ents) do
-            if v.prefab == "oasislake"
-                or v.prefab == "icefishing_hole"
-                or v.prefab == "oceanwhirlbigportal"
-                or v.prefab == "willow_ember"
-                or (v.prefab and string.find(v.prefab, "sinkhole"))
-                or v:HasTag("underwater_salvageable")
-                or (v:HasTag("oceanfishable") and v:HasTag("oceanfishinghookable")) then
-                entity = v
-                break
-            end
+            if v:IsValid() and v.Transform then
+                local vx, _, vz = v.Transform:GetWorldPosition()
+                local dx, dz = vx - pos.x, vz - pos.z
+                local dist_sq = dx * dx + dz * dz
 
-            -- 模糊匹配备选
-            if QA.DATA.FUZZY_ANNOUNCE
-                and not fuzzy_entity
-                and v.prefab and v.name
-                and not v:HasTag("NOCLICK")
-                and not v:HasTag("FX")
-                and not v:HasTag("DECOR") then
-                fuzzy_entity = v
+                if IsSpecialWorldEntity(v) then
+                    if dist_sq < best_special_dist then
+                        best_special = v
+                        best_special_dist = dist_sq
+                    end
+                elseif QA.DATA.FUZZY_ANNOUNCE and v.prefab and v.name and IsValidDirectEntity(v) then
+                    if dist_sq < best_fuzzy_dist then
+                        best_fuzzy = v
+                        best_fuzzy_dist = dist_sq
+                    end
+                end
             end
         end
 
-        entity = entity or fuzzy_entity
+        entity = best_special or best_fuzzy
     end
 
     return entity
@@ -618,7 +651,8 @@ end)
 AddComponentPostInit("playercontroller", function(self)
     local old_OnControl = self.OnControl
     function self:OnControl(control, down, ...)
-        if GLOBAL.NOMU_QA.DATA.BLOCK_ACTION
+        if self.inst == GLOBAL.ThePlayer
+            and GLOBAL.NOMU_QA.DATA.BLOCK_ACTION
             and (control == GLOBAL.CONTROL_PRIMARY or control == GLOBAL.CONTROL_SECONDARY) then
             if GLOBAL.NOMU_QA.IsDefaultScreen() and GLOBAL.QA_UTILS.IsAltPressed() and GLOBAL.QA_UTILS.IsShiftPressed() then
                 return true

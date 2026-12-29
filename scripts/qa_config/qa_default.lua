@@ -139,9 +139,9 @@ GLOBAL.STRINGS.NOMU_QA = {
     BUTTON_TEXT_SHOW_MOD_NAME_ON = '模组来源（开）',
     BUTTON_TEXT_SHOW_MOD_NAME_OFF = '模组来源（关）',
     SHOW_MOD_PREFIX = '模组：', 
-    HOVER_PREFAB_PREFIX = '\n代码：',
-    HOVER_BANK_PREFIX = '\n动画：anim/',
-    HOVER_BUILD_PREFIX = '\n贴图：anim/',
+    HOVER_PREFAB_PREFIX = '代码：',
+    HOVER_BANK_PREFIX = '动画：anim/',
+    HOVER_BUILD_PREFIX = '贴图：anim/',
     HOVER_ZIP_SUFFIX = '.zip',
 
     BUTTON_TEXT_SHOW_ASSET_OFF = '物品信息（关）',
@@ -258,6 +258,7 @@ GLOBAL.STRINGS.NOMU_QA = {
     },
 
     CONTROLLER = {
+        LUCK = '幸运值',
         BEEFALO_DOMESTICATION = '牛牛驯化度',
         BEEFALO_HEALTH = '牛牛生命值',
         BEEFALO_OBEDIENCE = '牛牛顺从度',
@@ -333,7 +334,6 @@ GLOBAL.STRINGS.DEFAULT_NOMU_QA = {
     WORLD_TEMPERATURE_AND_RAIN = {
         FORMATS = {
             DEFAULT = '{WORLD}气温：{TEMPERATURE}{WEATHER_STATUS}{FOG_STATUS}。',
-            TEST = '测试用{test} {test1} {test2}',
         },
         MAPPINGS = {
             DEFAULT = {
@@ -346,6 +346,7 @@ GLOBAL.STRINGS.DEFAULT_NOMU_QA = {
                     WINTERLAND = '冰岛',
                 },
                 WEATHER = {
+                    RAIN = '降雨',
                     SPRING = '降雨',
                     SUMMER = '降雨',
                     AUTUMN = '降雨',

@@ -16,6 +16,32 @@ local PlayMoveSound = QA.PlayMoveSound
 local IsChildOf = QA.IsChildOf
 local EnsureTable = QA.EnsureTable
 
+local function SayTalker(msg)
+    if msg and GLOBAL.ThePlayer and GLOBAL.ThePlayer.components and GLOBAL.ThePlayer.components.talker then
+        GLOBAL.ThePlayer.components.talker:Say(msg)
+    end
+end
+
+local function TruncateUtf8(str, max_chars)
+    str = tostring(str or "")
+    if str.utf8len and str.utf8sub then
+        if str:utf8len() > max_chars then
+            return str:utf8sub(1, max_chars) .. "..."
+        end
+        return str
+    end
+    return #str > max_chars * 3 and (string.sub(str, 1, max_chars * 3) .. "...") or str
+end
+
+local function SetSafeTruncatedText(text_widget, str, max_width, max_chars)
+    str = tostring(str or "")
+    if text_widget.SetTruncatedString then
+        text_widget:SetTruncatedString(str, max_width, max_chars, true)
+    else
+        text_widget:SetString(TruncateUtf8(str, max_chars or 20))
+    end
+end
+
 -- 通用 UI 辅助构建函数
 local function MakeCarnyButton(parent, x, y, w, h, text, text_size, fn)
     local button = parent:AddChild(ImageButton(
@@ -87,6 +113,20 @@ local function BindHoverActions(item, btns)
     end
 end
 
+local function CleanupEmojiWidgets(owner)
+    for _, v in ipairs(owner.EM_all_widgets or {}) do
+        if v and v.Kill then v:Kill() end
+    end
+    owner.EM_all_widgets = {}
+    owner.EM_emojis = {}
+    owner.EM_menu = nil
+    owner.EM_bg = nil
+    if owner.EM_input then
+        owner.EM_input:Remove()
+        owner.EM_input = nil
+    end
+end
+
 -- 弹窗基类与滚动列表组件
 local NoMuScreen = Class(Screen, function(self, name, nomu_parent, width, height, title)
     Screen._ctor(self, name)
@@ -109,12 +149,7 @@ local NoMuScreen = Class(Screen, function(self, name, nomu_parent, width, height
 end)
 
 function NoMuScreen:Close()
-    if self.EM_all_widgets then
-        for _, v in ipairs(self.EM_all_widgets) do
-            if v and v.Kill then v:Kill() end
-        end
-    end
-    if self.EM_input then self.EM_input:Remove(); self.EM_input = nil end
+    CleanupEmojiWidgets(self)
     if self.nomu_parent then self.nomu_parent:Show() end
     TheFrontEnd:PopScreen(self)
 end
@@ -222,13 +257,15 @@ local function BuildPhraseTab(self, page, insert_fn, S)
         BindHoverActions(item, { item.delete })
 
         item.SetInfo = function(_, data)
-            item.text:SetString(#data.freq > 45 and string.sub(data.freq, 1, 45) .. "..." or data.freq)
+            SetSafeTruncatedText(item.text, data.freq, 240, 40)
             item.backing:SetOnClick(function() insert_fn(data.freq) end)
             item.delete:SetOnClick(function()
-                table.remove(QA.DATA.FREQ_LIST, data.idx)
+                if QA.DATA.FREQ_LIST then
+                    table.remove(QA.DATA.FREQ_LIST, data.idx)
+                end
                 QA.SaveData()
                 RefreshPhraseList()
-                if GLOBAL.ThePlayer and GLOBAL.ThePlayer.HUD and GLOBAL.ThePlayer.HUD.controls.nomu_qa_panel then
+                if GLOBAL.ThePlayer and GLOBAL.ThePlayer.HUD and GLOBAL.ThePlayer.HUD.controls and GLOBAL.ThePlayer.HUD.controls.nomu_qa_panel then
                     GLOBAL.ThePlayer.HUD.controls.nomu_qa_panel:Refresh()
                 end
             end)
@@ -244,11 +281,11 @@ local function BuildPhraseTab(self, page, insert_fn, S)
     self.EM_input_btn = MakeCarnyButton(self.EM_input_root, 115, 0, 70, 40, S.BTN_ADD, 24, function()
         local text = self.EM_input_box.textbox:GetString()
         if text and text ~= "" then
-            table.insert(QA.DATA.FREQ_LIST, text)
+            table.insert(EnsureTable(QA.DATA, "FREQ_LIST"), text)
             QA.SaveData()
             self.EM_input_box.textbox:SetString("")
             RefreshPhraseList()
-            if GLOBAL.ThePlayer and GLOBAL.ThePlayer.HUD and GLOBAL.ThePlayer.HUD.controls.nomu_qa_panel then
+            if GLOBAL.ThePlayer and GLOBAL.ThePlayer.HUD and GLOBAL.ThePlayer.HUD.controls and GLOBAL.ThePlayer.HUD.controls.nomu_qa_panel then
                 GLOBAL.ThePlayer.HUD.controls.nomu_qa_panel:Refresh()
             end
         end
@@ -257,6 +294,8 @@ local function BuildPhraseTab(self, page, insert_fn, S)
 end
 
 local function BuildMemeTab(self, page, mode)
+    local meme_list_data = QA.MEME_LIST_DATA or {}
+    local meme_lists = QA.MEME_LIST or {}
     local current_tab = QA.LAST_MEME_TAB or 0
     local current_cat_page = QA.LAST_MEME_CAT_PAGE or 1
     local cats_per_page = 5
@@ -287,7 +326,7 @@ local function BuildMemeTab(self, page, mode)
         item.btn.OnMouseButton = function(self_btn, button, down, x, y)
             if button == GLOBAL.MOUSEBUTTON_MIDDLE and not down and item.data then
                 local name = item.data.name
-                local favs = QA.DATA.MEME_FAVS or {}
+                local favs = EnsureTable(QA.DATA, "MEME_FAVS")
                 local found_idx = nil
                 for i, v in ipairs(favs) do if v == name then found_idx = i; break end end
                 if found_idx then
@@ -299,9 +338,10 @@ local function BuildMemeTab(self, page, mode)
                     fav_set[name] = true
                     item.fav_marker:Show()
                 end
-                QA.DATA.MEME_FAVS = favs
                 QA.SaveData()
-                if current_tab == 0 and item.refresh_fn then item.refresh_fn() end
+                if current_tab == 0 and page._qa_refresh_memes then
+                    page._qa_refresh_memes()
+                end
                 return true
             end
             if button == GLOBAL.MOUSEBUTTON_RIGHT and not down and item.data then
@@ -319,7 +359,7 @@ local function BuildMemeTab(self, page, mode)
 
             local img_w, img_h = item.btn:GetSize()
             local final_scale, max_size = 0.45, 58
-            if img_w and img_h then
+            if img_w and img_h and img_w > 0 and img_h > 0 then
                 if img_w * final_scale > max_size then final_scale = max_size / img_w end
                 if img_h * final_scale > max_size then final_scale = max_size / img_h end
                 item.btn:SetPosition(0, 0)
@@ -348,12 +388,12 @@ local function BuildMemeTab(self, page, mode)
         if current_tab == 0 then
             for _, name in ipairs(QA.DATA.MEME_FAVS or {}) do
                 local prefix = name:match("^(.*)_%d+")
-                local atlas = (prefix and QA.Prefix_Atlas_Map and QA.Prefix_Atlas_Map[prefix]) or "images/meme/" .. name .. ".xml"
+                local atlas = (prefix and QA.Prefix_Atlas_Map and QA.Prefix_Atlas_Map[prefix]) or ("images/meme/" .. name .. ".xml")
                 table.insert(grid_data, { name = name, atlas = atlas, prefix = prefix })
             end
-        else
-            for _, name in ipairs(QA.MEME_LIST[list_key] or {}) do
-                table.insert(grid_data, { name = name, atlas = QA.MEME_LIST_DATA[list_key].atlas, prefix = QA.MEME_LIST_DATA[list_key].prefix })
+        elseif meme_list_data[list_key] then
+            for _, name in ipairs(meme_lists[list_key] or {}) do
+                table.insert(grid_data, { name = name, atlas = meme_list_data[list_key].atlas, prefix = meme_list_data[list_key].prefix })
             end
         end
         self.EM_meme_grid:Refresh(grid_data)
@@ -364,6 +404,7 @@ local function BuildMemeTab(self, page, mode)
             end
         end
     end
+    page._qa_refresh_memes = RefreshMemes
 
     self.EM_meme_cat_btns = {}
     local function RefreshCategoryButtons()
@@ -371,8 +412,11 @@ local function BuildMemeTab(self, page, mode)
         self.EM_meme_cat_btns = {}
 
         local total_meme_lists = 0
-        while QA.MEME_LIST_DATA["List_" .. total_meme_lists] do total_meme_lists = total_meme_lists + 1 end
+        while meme_list_data["List_" .. total_meme_lists] do total_meme_lists = total_meme_lists + 1 end
+        if total_meme_lists == 0 then return end
+
         local total_cat_pages = math.max(1, math.ceil(total_meme_lists / cats_per_page))
+        current_cat_page = math.max(1, math.min(total_cat_pages, current_cat_page))
 
         if total_cat_pages > 1 then
             local function AddPageBtn(text, x, step)
@@ -400,7 +444,7 @@ local function BuildMemeTab(self, page, mode)
         local start_x = -(end_idx - start_idx + 1) * 62 / 2 + 28
 
         for i = start_idx, end_idx do
-            local title = QA.MEME_LIST_DATA["List_" .. i] and QA.MEME_LIST_DATA["List_" .. i].title or tostring(i)
+            local title = meme_list_data["List_" .. i] and meme_list_data["List_" .. i].title or tostring(i)
             local sub_btn = MakeCarnyButton(page, start_x + (i - start_idx) * 62, 126, 56, 28, title, 15, function()
                 current_tab = i
                 QA.LAST_MEME_TAB = i
@@ -461,7 +505,9 @@ local function BuildPlayerTab(self, page, mode, insert_fn, S)
                 local qa_player = QA.SCHEME and QA.SCHEME.PLAYER
                 local fmt = (qa_player and qa_player.FORMATS and qa_player.FORMATS.KUID)
                     or (GLOBAL.STRINGS.DEFAULT_NOMU_QA and GLOBAL.STRINGS.DEFAULT_NOMU_QA.PLAYER.FORMATS.KUID)
-                Announce(GLOBAL.subfmt(fmt, { NAME = client.name, KUID = display_kuid }))
+                if fmt then
+                    Announce(GLOBAL.subfmt(fmt, { NAME = client.name, KUID = display_kuid }), nil, nil, QA.GetStatementLoc("PLAYER", "KUID"))
+                end
                 if QA.DATA.FREQ_AUTO_CLOSE and mode == "chat" then
                     if type(self.Close) == "function" then self:Close() else GLOBAL.TheFrontEnd:PopScreen(self) end
                 else
@@ -480,9 +526,12 @@ local function BuildPlayerTab(self, page, mode, insert_fn, S)
 end
 
 local function CreateEmojiAndPhraseMenu(self, mode)
+    -- 防止 OnBecomeActive 重复触发（如 writeablewidget 插入文本时）导致控件泄漏
+    if self.EM_menu then return end
+
     self.EM_all_widgets = {}
     self.EM_emojis = {}
-    local S = LOCAL_STRINGS.EMOJI_MENU
+    local S = LOCAL_STRINGS.EMOJI_MENU or {}
 
     local target_textbox = (mode == "chat" and self.chat_edit)
         or (mode == "input_string" and self.config_input and self.config_input.textbox)
@@ -495,7 +544,7 @@ local function CreateEmojiAndPhraseMenu(self, mode)
 
     local function InsertText(str)
         if target_textbox then
-            target_textbox:SetString(target_textbox:GetString() .. str)
+            target_textbox:SetString((target_textbox:GetString() or "") .. str)
             self.RestoreInputFocus()
         elseif mode == "writeable" then
             local old = self:GetText()
@@ -586,7 +635,12 @@ local function CreateEmojiAndPhraseMenu(self, mode)
     menu:SetOnClick(function()
         self.RestoreInputFocus()
         if self.EM_bg then
-            if self.EM_bg.shown then self.EM_bg:Hide() else self.EM_bg:Show(); if self.SwitchToTab then self.SwitchToTab(QA.LAST_EMOJI_TAB or 1) end end
+            if self.EM_bg.shown then
+                self.EM_bg:Hide()
+            else
+                self.EM_bg:Show()
+                if self.SwitchToTab then self.SwitchToTab(QA.LAST_EMOJI_TAB or 1) end
+            end
         else
             build_bg()
         end
@@ -607,9 +661,14 @@ local function CreateEmojiAndPhraseMenu(self, mode)
                 end
             elseif button == GLOBAL.MOUSEBUTTON_RIGHT then
                 if (mode == "chat" or mode == "input_string" or mode == "rename_position" or mode == "lobby_chat") and is_menu_focus then
-                    if is_bg_shown then self.EM_bg:Hide(); self.RestoreInputFocus()
-                    elseif not self.EM_bg then build_bg()
-                    else self.EM_bg:Show(); if self.SwitchToTab then self.SwitchToTab(QA.LAST_EMOJI_TAB or 1) end end
+                    if is_bg_shown then
+                        self.EM_bg:Hide(); self.RestoreInputFocus()
+                    elseif not self.EM_bg then
+                        build_bg()
+                    else
+                        self.EM_bg:Show()
+                        if self.SwitchToTab then self.SwitchToTab(QA.LAST_EMOJI_TAB or 1) end
+                    end
                     return true
                 end
                 if is_bg_shown and not self.EM_bg.focus then
@@ -632,10 +691,13 @@ local GetInputString = Class(NoMuScreen, function(self, nomu_parent, title, valu
 
     self.config_input = self.root:AddChild(TEMPLATES.StandardSingleLineTextEntry("", width or 200, 40))
     self.config_input.textbox:SetTextLengthLimit(limit or 50)
-    self.config_input.textbox:SetString(tostring(value))
+    self.config_input.textbox:SetString(tostring(value or ""))
     self.config_input:SetPosition(0, 0, 0)
 
-    self.AddButton(-80, -40, 100, 40, LOCAL_STRINGS.BUTTON_TEXT_APPLY, function() callback(self.config_input.textbox:GetLineEditString()); self:Close() end)
+    self.AddButton(-80, -40, 100, 40, LOCAL_STRINGS.BUTTON_TEXT_APPLY, function()
+        callback(self.config_input.textbox:GetLineEditString())
+        self:Close()
+    end)
     self.AddButton(80, -40, 100, 40, LOCAL_STRINGS.BUTTON_TEXT_CLOSE, function() self:Close() end)
     CreateEmojiAndPhraseMenu(self, "input_string")
 end)
@@ -675,7 +737,7 @@ local CharacterPicker = Class(NoMuScreen, function(self, nomu_parent, callback)
     self.AddButton(0, -height / 2 + 20, 120, 40, LOCAL_STRINGS.BUTTON_TEXT_CLOSE, function() self:Close() end)
 
     local character_list = { "DEFAULT" }
-    for _, character in ipairs(DST_CHARACTERLIST) do table.insert(character_list, character) end
+    for _, character in ipairs(DST_CHARACTERLIST or {}) do table.insert(character_list, character) end
     self.character_list:Refresh(character_list)
 end)
 
@@ -738,7 +800,10 @@ local QAWordManagementPanel = Class(NoMuScreen, function(self, nomu_parent)
 end)
 
 local function ValidateScheme(scheme)
-    return scheme.name ~= nil and scheme.data ~= nil and scheme.version ~= nil
+    return type(scheme) == "table"
+        and type(scheme.name) == "string" and scheme.name ~= ""
+        and type(scheme.data) == "table"
+        and scheme.version ~= nil
 end
 
 local SchemeTemplatePicker = Class(NoMuScreen, function(self, nomu_parent, callback)
@@ -757,7 +822,7 @@ local SchemeTemplatePicker = Class(NoMuScreen, function(self, nomu_parent, callb
     end, 0, -10, iw, ih, 1, 5))
 
     self.AddButton(0, -height / 2 + 25, 120, 40, LOCAL_STRINGS.BUTTON_TEXT_CLOSE, function() self:Close() end)
-    self.scheme_list:Refresh(QA.DATA.SCHEMES)
+    self.scheme_list:Refresh(QA.DATA.SCHEMES or {})
 end)
 
 local QACustomizePanel = Class(NoMuScreen, function(self, nomu_parent)
@@ -773,12 +838,46 @@ local QACustomizePanel = Class(NoMuScreen, function(self, nomu_parent)
     d_hint:SetPosition(sx + 100, sy - 35)
     d_hint:SetColour(0.9, 0.6, 0.6, 1)
 
+    local function FindBuiltinSource(scheme_name, fallback_idx)
+        local builtins = QA.GetBuiltinSchemes and QA.GetBuiltinSchemes() or {}
+        for _, b in ipairs(builtins) do
+            if b.name == scheme_name then return b.source end
+        end
+        return fallback_idx and builtins[fallback_idx] and builtins[fallback_idx].source or nil
+    end
+
+    local function IsActiveScheme(scheme_entry)
+        local cur = QA.DATA.CURRENT_SCHEME
+        return cur ~= nil and scheme_entry ~= nil and (cur == scheme_entry or cur.name == scheme_entry.name)
+    end
+
+    local function save_scheme()
+        local prev_entry = QA.DATA.SCHEMES[self.scheme_idx]
+        local was_active = IsActiveScheme(prev_entry) or IsActiveScheme(self.scheme)
+        QA.DATA.SCHEMES[self.scheme_idx] = DeepCopy(self.scheme)
+        if was_active then
+            QA.DATA.CURRENT_SCHEME = QA.DATA.SCHEMES[self.scheme_idx]
+            QA.ApplyScheme(QA.DATA.CURRENT_SCHEME)
+        end
+        QA.SaveData()
+    end
+
     self.AddButton(sx + 100, sy - 75, 200, dy, LOCAL_STRINGS.BUTTON_TEXT_NEW_SCHEME, function()
         TheFrontEnd:PushScreen(GetInputString(nil, LOCAL_STRINGS.BUTTON_TEXT_NEW_SCHEME, "", function(value)
             if not value or value == "" then return end
+            if QA.IsBuiltinSchemeName and QA.IsBuiltinSchemeName(value) then
+                value = value .. " (自定义)"
+            end
             TheFrontEnd:PushScreen(SchemeTemplatePicker(nil, function(ts)
-                table.insert(QA.DATA.SCHEMES, { name = value, data = DeepCopy(ts.data), version = VERSION, source_template = ts.source_template or ts.name })
-                QA.SaveData(); self:RefreshSchemeList(); self:RefreshScheme(#QA.DATA.SCHEMES)
+                table.insert(QA.DATA.SCHEMES, {
+                    name = value,
+                    data = DeepCopy(ts.data),
+                    version = VERSION,
+                    source_template = ts.source_template or ts.name
+                })
+                QA.SaveData()
+                self:RefreshSchemeList()
+                self:RefreshScheme(#QA.DATA.SCHEMES)
             end))
         end))
     end)
@@ -794,14 +893,21 @@ local QACustomizePanel = Class(NoMuScreen, function(self, nomu_parent)
         item.SetInfo = function(_, data)
             item.text:SetString(data.name)
             item.backing:SetOnClick(function() self:RefreshScheme(data.idx) end)
-            if data.idx <= 4 then
+            local is_builtin = (QA.IsBuiltinSchemeName and QA.IsBuiltinSchemeName(data.name)) or (data.idx <= 4)
+
+            if is_builtin then
                 item.rename:Hide(); item.no_rename = true; item.delete:SetText(LOCAL_STRINGS.BUTTON_TEXT_RESET)
                 item.delete:SetOnClick(function()
                     TheFrontEnd:PushScreen(ConfirmDialog(nil, LOCAL_STRINGS.TITLE_TEXT_SURE_TO_RESET_DEFAULT, function()
-                        local builtins = QA.GetBuiltinSchemes and QA.GetBuiltinSchemes() or {}
-                        if builtins[data.idx] then
-                            QA.DATA.SCHEMES[data.idx].data = DeepCopy(builtins[data.idx].source)
-                            QA.SaveData(); self:RefreshScheme(data.idx)
+                        local src = FindBuiltinSource(data.name, data.idx)
+                        if src and QA.DATA.SCHEMES[data.idx] then
+                            QA.DATA.SCHEMES[data.idx].data = DeepCopy(src)
+                            if IsActiveScheme(QA.DATA.SCHEMES[data.idx]) then
+                                QA.DATA.CURRENT_SCHEME = QA.DATA.SCHEMES[data.idx]
+                                QA.ApplyScheme(QA.DATA.CURRENT_SCHEME)
+                            end
+                            QA.SaveData()
+                            self:RefreshScheme(data.idx)
                         end
                     end))
                 end)
@@ -810,14 +916,30 @@ local QACustomizePanel = Class(NoMuScreen, function(self, nomu_parent)
                 item.delete:SetText(LOCAL_STRINGS.BUTTON_TEXT_DELETE)
                 item.delete:SetOnClick(function()
                     TheFrontEnd:PushScreen(ConfirmDialog(nil, LOCAL_STRINGS.TITLE_TEXT_SURE_TO_DELETE, function()
-                        table.remove(QA.DATA.SCHEMES, data.idx); QA.SaveData()
-                        self:RefreshSchemeList(); self:RefreshScheme(math.min(self.scheme_idx, #QA.DATA.SCHEMES))
+                        local removed = table.remove(QA.DATA.SCHEMES, data.idx)
+                        if IsActiveScheme(removed) and QA.DATA.SCHEMES[1] then
+                            QA.DATA.CURRENT_SCHEME = QA.DATA.SCHEMES[1]
+                            QA.ApplyScheme(QA.DATA.CURRENT_SCHEME)
+                        end
+                        QA.SaveData()
+                        self:RefreshSchemeList()
+                        self:RefreshScheme(math.min(self.scheme_idx, #QA.DATA.SCHEMES))
                     end))
                 end)
                 item.rename:SetOnClick(function()
                     TheFrontEnd:PushScreen(GetInputString(nil, LOCAL_STRINGS.BUTTON_TEXT_RENAME, data.name, function(val)
-                        QA.DATA.SCHEMES[data.idx].name = val; QA.SaveData()
-                        self:RefreshSchemeList(); self:RefreshScheme(data.idx)
+                        if not val or val == "" then return end
+                        if QA.IsBuiltinSchemeName and QA.IsBuiltinSchemeName(val) then return end
+                        local target = QA.DATA.SCHEMES[data.idx]
+                        if not target then return end
+                        local was_active = IsActiveScheme(target)
+                        target.name = val
+                        if was_active and QA.DATA.CURRENT_SCHEME then
+                            QA.DATA.CURRENT_SCHEME.name = val
+                        end
+                        QA.SaveData()
+                        self:RefreshSchemeList()
+                        self:RefreshScheme(data.idx)
                     end))
                 end)
             end
@@ -827,17 +949,27 @@ local QACustomizePanel = Class(NoMuScreen, function(self, nomu_parent)
 
     self.AddButton(sx + 100, -sy, 200, 40, LOCAL_STRINGS.BUTTON_TEXT_IMPORT_SCHEME, function()
         TheFrontEnd:PushScreen(GetInputString(nil, LOCAL_STRINGS.TITLE_TEXT_SCHEME_FILENAME, "", function(filename)
-            if string.sub(filename, -5) ~= ".json" then return TheFrontEnd:PushScreen(ConfirmDialog(nil, LOCAL_STRINGS.JSON_NEEDED, function() end)) end
-            local file = io.open("unsafedata/" .. filename)
+            if not filename or string.sub(filename, -5) ~= ".json" then
+                return TheFrontEnd:PushScreen(ConfirmDialog(nil, LOCAL_STRINGS.JSON_NEEDED, function() end))
+            end
+            local file = io.open("unsafedata/" .. filename, "r")
             if file then
-                local scheme = json.decode(file:read("*a")); file:close()
-                if ValidateScheme(scheme) then
-                    table.insert(QA.DATA.SCHEMES, scheme); QA.SaveData()
-                    self:RefreshSchemeList(); self:RefreshScheme(#QA.DATA.SCHEMES)
-                    return ThePlayer.components.talker:Say(LOCAL_STRINGS.MESSAGE_IMPORT_SUCCEED)
+                local raw = file:read("*a")
+                file:close()
+                local ok, scheme = pcall(json.decode, raw or "")
+                if ok and ValidateScheme(scheme) then
+                    if QA.IsBuiltinSchemeName and QA.IsBuiltinSchemeName(scheme.name) then
+                        scheme.name = scheme.name .. " (导入)"
+                    end
+                    if QA.SyncScheme then QA.SyncScheme(scheme) end
+                    table.insert(QA.DATA.SCHEMES, scheme)
+                    QA.SaveData()
+                    self:RefreshSchemeList()
+                    self:RefreshScheme(#QA.DATA.SCHEMES)
+                    return SayTalker(LOCAL_STRINGS.MESSAGE_IMPORT_SUCCEED)
                 end
             end
-            ThePlayer.components.talker:Say(LOCAL_STRINGS.MESSAGE_IMPORT_FAILED)
+            SayTalker(LOCAL_STRINGS.MESSAGE_IMPORT_FAILED)
         end))
     end)
 
@@ -849,24 +981,29 @@ local QACustomizePanel = Class(NoMuScreen, function(self, nomu_parent)
     self.title_text_editing = self.root:AddChild(Text(BODYTEXTFONT, 32))
     self.title_text_editing:SetPosition(sx + 300, sy)
 
-    local function save_and_apply()
-        QA.DATA.SCHEMES[self.scheme_idx] = DeepCopy(self.scheme)
-        QA.DATA.CURRENT_SCHEME = QA.DATA.SCHEMES[self.scheme_idx]
-        QA.SaveData(); QA.ApplyScheme(QA.DATA.CURRENT_SCHEME)
-    end
-
     self.AddButton(sx + 300, -sy, 200, 40, LOCAL_STRINGS.BUTTON_TEXT_APPLY_SCHEME, function()
         TheFrontEnd:PushScreen(ConfirmDialog(nil, subfmt(LOCAL_STRINGS.TITLE_TEXT_SURE_TO_APPLY_SCHEME, { NAME = self.scheme.name }), function()
+            QA.DATA.SCHEMES[self.scheme_idx] = DeepCopy(self.scheme)
             QA.DATA.CURRENT_SCHEME = QA.DATA.SCHEMES[self.scheme_idx]
-            QA.SaveData(); QA.ApplyScheme(QA.DATA.CURRENT_SCHEME)
+            QA.SaveData()
+            QA.ApplyScheme(QA.DATA.CURRENT_SCHEME)
         end))
     end)
     self.AddButton(sx + 100, -sy, 200, 40, LOCAL_STRINGS.BUTTON_TEXT_EXPORT_SCHEME, function()
         TheFrontEnd:PushScreen(GetInputString(nil, LOCAL_STRINGS.TITLE_TEXT_SCHEME_FILENAME, "", function(filename)
-            if string.sub(filename, -5) ~= ".json" then return TheFrontEnd:PushScreen(ConfirmDialog(nil, LOCAL_STRINGS.JSON_NEEDED, function() end)) end
-            local file = io.open("unsafedata/" .. filename, "w")
-            if file then file:write(json.encode(QA.DATA.SCHEMES[self.scheme_idx])); file:close(); ThePlayer.components.talker:Say(LOCAL_STRINGS.MESSAGE_EXPORT_SUCCEED)
-            else ThePlayer.components.talker:Say(LOCAL_STRINGS.MESSAGE_EXPORT_FAILED) end
+            if not filename or string.sub(filename, -5) ~= ".json" then
+                return TheFrontEnd:PushScreen(ConfirmDialog(nil, LOCAL_STRINGS.JSON_NEEDED, function() end))
+            end
+            local ok, encoded = pcall(json.encode, QA.DATA.SCHEMES[self.scheme_idx])
+            if ok and type(encoded) == "string" then
+                local file = io.open("unsafedata/" .. filename, "w")
+                if file then
+                    file:write(encoded)
+                    file:close()
+                    return SayTalker(LOCAL_STRINGS.MESSAGE_EXPORT_SUCCEED)
+                end
+            end
+            SayTalker(LOCAL_STRINGS.MESSAGE_EXPORT_FAILED)
         end))
     end)
     self.AddButton(sx + 500, -sy, 200, 40, LOCAL_STRINGS.BUTTON_TEXT_CLOSE, function() self:Close() end)
@@ -896,13 +1033,22 @@ local QACustomizePanel = Class(NoMuScreen, function(self, nomu_parent)
         return label .. tostring((val and val ~= "") and val or fallback)
     end
 
+    self.UpdateSchemeAffixButtons = function()
+        if self.btn_scheme_prefix then
+            self.btn_scheme_prefix:SetText(get_scheme_affix_text("custom_prefix", "BUTTON_TEXT_SCHEME_PREFIX", GLOBAL.STRINGS.LMB))
+        end
+        if self.btn_scheme_suffix then
+            self.btn_scheme_suffix:SetText(get_scheme_affix_text("custom_suffix", "BUTTON_TEXT_SCHEME_SUFFIX", LOCAL_STRINGS.DEFAULT_VALUE_HINT))
+        end
+    end
+
     self.btn_scheme_prefix = MakeCarnyButton(self.scheme_settings_root, -105, 40, 200, 42,
         function() return get_scheme_affix_text("custom_prefix", "BUTTON_TEXT_SCHEME_PREFIX", GLOBAL.STRINGS.LMB) end, 22,
         function()
             TheFrontEnd:PushScreen(GetInputString(nil, LOCAL_STRINGS.TITLE_SCHEME_PREFIX, self.scheme and self.scheme.custom_prefix or "", function(val)
                 self.scheme.custom_prefix = (val and val ~= "") and val or nil
-                save_and_apply()
-                if self.btn_scheme_prefix then self.btn_scheme_prefix:SetText(get_scheme_affix_text("custom_prefix", "BUTTON_TEXT_SCHEME_PREFIX", GLOBAL.STRINGS.LMB)) end
+                save_scheme()
+                self.UpdateSchemeAffixButtons()
             end, 30, 320))
         end
     )
@@ -912,8 +1058,8 @@ local QACustomizePanel = Class(NoMuScreen, function(self, nomu_parent)
         function()
             TheFrontEnd:PushScreen(GetInputString(nil, LOCAL_STRINGS.TITLE_SCHEME_SUFFIX, self.scheme and self.scheme.custom_suffix or "", function(val)
                 self.scheme.custom_suffix = (val and val ~= "") and val or nil
-                save_and_apply()
-                if self.btn_scheme_suffix then self.btn_scheme_suffix:SetText(get_scheme_affix_text("custom_suffix", "BUTTON_TEXT_SCHEME_SUFFIX", LOCAL_STRINGS.DEFAULT_VALUE_HINT)) end
+                save_scheme()
+                self.UpdateSchemeAffixButtons()
             end, 30, 320))
         end
     )
@@ -924,7 +1070,7 @@ local QACustomizePanel = Class(NoMuScreen, function(self, nomu_parent)
     hint_txt:SetColour(0.7, 0.7, 0.7, 1)
     hint_txt:EnableWordWrap(true)
 
-    local function CreateSettingListItem(name, val_str_fn, action_title, save_cb_path, get_default_val_fn)
+    local function CreateSettingListItem(name, val_str_fn, action_title, save_cb_path, get_default_val_fn, copy_msg_key)
         local item = MakeListItem(name, 420, 40)
         item.text:SetRegionSize(360, 40); item.text:SetHAlign(ANCHOR_LEFT); item.text:SetPosition(-15, 0, 0)
         item.more_btn = MakeHoverBtn(item, "...", 26, 185, { 0.3, 0.7, 1, 1 }, { 1, 1, 1, 1 })
@@ -935,29 +1081,36 @@ local QACustomizePanel = Class(NoMuScreen, function(self, nomu_parent)
             item.backing:SetOnClick(function()
                 TheFrontEnd:PushScreen(GetInputString(nil, action_title(data), data.value, function(value)
                     save_cb_path(data, value)
-                    save_and_apply(); self:RefreshFunc()
+                    save_scheme()
+                    self:RefreshFunc()
                 end, 256, 420))
             end)
             item.more_btn:SetOnClick(function()
                 TheFrontEnd:PushScreen(ActionMenuDialog(nil, action_title(data), function()
                     TheFrontEnd:PushScreen(SchemeTemplatePicker(nil, function(target_scheme)
                         save_cb_path(data, data.value, target_scheme)
+                        if IsActiveScheme(target_scheme) then
+                            QA.DATA.CURRENT_SCHEME = target_scheme
+                            QA.ApplyScheme(target_scheme)
+                        end
+                        if target_scheme.name == self.scheme.name then
+                            save_cb_path(data, data.value, self.scheme)
+                            self:RefreshFunc()
+                        end
                         QA.SaveData()
-                        if GLOBAL.ThePlayer and GLOBAL.ThePlayer.components.talker then
-                            GLOBAL.ThePlayer.components.talker:Say(GLOBAL.subfmt(LOCAL_STRINGS.MESSAGE_COPY_FORMAT_SUCCEED, { NAME = target_scheme.name }))
+                        local msg_tpl = LOCAL_STRINGS[copy_msg_key] or LOCAL_STRINGS.MESSAGE_COPY_FORMAT_SUCCEED
+                        if msg_tpl then
+                            SayTalker(GLOBAL.subfmt(msg_tpl, { NAME = target_scheme.name }))
                         end
                     end))
                 end, function()
-                    local builtins = QA.GetBuiltinSchemes and QA.GetBuiltinSchemes() or {}
                     local source_name = self.scheme.source_template or self.scheme.name
-                    local source_data = GLOBAL.STRINGS.DEFAULT_NOMU_QA
-                    for _, b in ipairs(builtins) do
-                        if b.name == source_name then source_data = b.source; break end
-                    end
+                    local source_data = FindBuiltinSource(source_name) or GLOBAL.STRINGS.DEFAULT_NOMU_QA
                     local default_val = get_default_val_fn(data, source_data)
-                    if default_val then
+                    if default_val ~= nil then
                         save_cb_path(data, default_val)
-                        save_and_apply(); self:RefreshFunc()
+                        save_scheme()
+                        self:RefreshFunc()
                     end
                 end))
             end)
@@ -968,11 +1121,14 @@ local QACustomizePanel = Class(NoMuScreen, function(self, nomu_parent)
     self.format_list = self.root:AddChild(NoMuList(function()
         return CreateSettingListItem("format-list-item",
             function(d) return d.name .. ": " .. d.value end,
-            function(d) return LOCAL_STRINGS.FUNC[self.scheme_func] .. "-" .. d.name end,
+            function(d) return (LOCAL_STRINGS.FUNC[self.scheme_func] or self.scheme_func) .. "-" .. d.name end,
             function(d, val, target_scheme)
                 EnsureTable(target_scheme or self.scheme, "data", self.scheme_func, "FORMATS")[d.name] = val
             end,
-            function(d, source_data) return source_data[self.scheme_func] and source_data[self.scheme_func].FORMATS and source_data[self.scheme_func].FORMATS[d.name] end
+            function(d, source_data)
+                return source_data[self.scheme_func] and source_data[self.scheme_func].FORMATS and source_data[self.scheme_func].FORMATS[d.name]
+            end,
+            "MESSAGE_COPY_FORMAT_SUCCEED"
         )
     end, sx + 210, sy - 3.5 * dy, 420, 40, 1, 3))
 
@@ -998,35 +1154,53 @@ local QACustomizePanel = Class(NoMuScreen, function(self, nomu_parent)
                 local cur_m = self.scheme.data[self.scheme_func] and self.scheme.data[self.scheme_func].MAPPINGS
                 if self.scheme_mapping ~= "DEFAULT" then
                     local val = src_m and src_m[self.scheme_mapping] and src_m[self.scheme_mapping][d.category] and src_m[self.scheme_mapping][d.category][d.name]
-                    if val then return val end
+                    if val ~= nil then return val end
                     val = cur_m and cur_m.DEFAULT and cur_m.DEFAULT[d.category] and cur_m.DEFAULT[d.category][d.name]
-                    if val then return val end
+                    if val ~= nil then return val end
                 end
                 return src_m and src_m.DEFAULT and src_m.DEFAULT[d.category] and src_m.DEFAULT[d.category][d.name]
-            end
+            end,
+            "MESSAGE_COPY_MAPPING_SUCCEED"
         )
     end, sx + 210, sy - 8 * dy, 420, 40, 1, 5))
 
-    self:RefreshSchemeList(); self:RefreshScheme(1)
+    self:RefreshSchemeList()
+    self:RefreshScheme(1)
 end)
 
 function QACustomizePanel:RefreshSchemeList()
     self.vertical_line:SetPosition(self.sx + (#QA.DATA.SCHEMES <= 9 and 220 or 230), 0)
     local sl = {}
-    for idx, scheme in ipairs(QA.DATA.SCHEMES) do table.insert(sl, { idx = idx, name = scheme.name }) end
+    for idx, scheme in ipairs(QA.DATA.SCHEMES or {}) do table.insert(sl, { idx = idx, name = scheme.name }) end
     self.scheme_list:Refresh(sl)
 end
 
 function QACustomizePanel:RefreshScheme(idx)
+    if not QA.DATA.SCHEMES or #QA.DATA.SCHEMES == 0 then
+        local builtins = QA.GetBuiltinSchemes and QA.GetBuiltinSchemes() or {}
+        if #builtins > 0 then
+            QA.DATA.SCHEMES = { {
+                name = builtins[1].name,
+                data = DeepCopy(builtins[1].source),
+                version = VERSION,
+                source_template = builtins[1].name,
+            } }
+        else
+            return
+        end
+    end
+
     self.scheme_idx = idx or self.scheme_idx
+    if not QA.DATA.SCHEMES[self.scheme_idx] then self.scheme_idx = 1 end
     self.scheme = DeepCopy(QA.DATA.SCHEMES[self.scheme_idx])
-    self.title_text_editing:SetString(LOCAL_STRINGS.TITLE_TEXT_EDITING .. self.scheme.name)
+    if not self.scheme then return end
+    self.title_text_editing:SetString(LOCAL_STRINGS.TITLE_TEXT_EDITING .. (self.scheme.name or ""))
 
     local fl = { "SETTINGS" }
     local added_funcs = { SETTINGS = true }
     if not self.scheme.data then self.scheme.data = {} end
 
-    for _, func_info in ipairs(LOCAL_STRINGS.FUNC) do
+    for _, func_info in ipairs(LOCAL_STRINGS.FUNC or {}) do
         if func_info.id ~= "SETTINGS" and self.scheme.data[func_info.id] then
             table.insert(fl, func_info.id)
             added_funcs[func_info.id] = true
@@ -1035,7 +1209,8 @@ function QACustomizePanel:RefreshScheme(idx)
     for func_id in pairs(self.scheme.data) do
         if not added_funcs[func_id] then table.insert(fl, func_id) end
     end
-    self.func_list:Refresh(fl); self:RefreshFunc(fl[1], "DEFAULT")
+    self.func_list:Refresh(fl)
+    self:RefreshFunc(fl[1], "DEFAULT")
 end
 
 function QACustomizePanel:RefreshFunc(func, mapping)
@@ -1046,15 +1221,7 @@ function QACustomizePanel:RefreshFunc(func, mapping)
         self.format_list:Hide(); self.btn_mapping:Hide(); self.mapping_list:Hide()
         if self.scheme_settings_root then
             self.scheme_settings_root:Show()
-            local fallback = LOCAL_STRINGS.DEFAULT_VALUE_HINT
-            if self.btn_scheme_prefix then
-                local p = self.scheme and self.scheme.custom_prefix
-                self.btn_scheme_prefix:SetText((LOCAL_STRINGS.BUTTON_TEXT_SCHEME_PREFIX or "") .. tostring((p and p ~= "") and p or fallback))
-            end
-            if self.btn_scheme_suffix then
-                local sfx = self.scheme and self.scheme.custom_suffix
-                self.btn_scheme_suffix:SetText((LOCAL_STRINGS.BUTTON_TEXT_SCHEME_SUFFIX or "") .. tostring((sfx and sfx ~= "") and sfx or fallback))
-            end
+            self.UpdateSchemeAffixButtons()
         end
         return
     end
@@ -1116,7 +1283,8 @@ local QAPanel = Class(Widget, function(self)
 
     self.btn_new_freq = AddBtn(-320, sy - dy, 200, dy, LOCAL_STRINGS.BUTTON_TEXT_NEW_FREQ, function()
         TheFrontEnd:PushScreen(GetInputString(self, LOCAL_STRINGS.BUTTON_TEXT_NEW_FREQ, "", function(val)
-            table.insert(QA.DATA.FREQ_LIST, val)
+            if not val or val == "" then return end
+            table.insert(EnsureTable(QA.DATA, "FREQ_LIST"), val)
             QA.SaveData(); self:Refresh()
         end, 256, 420))
     end)
@@ -1131,14 +1299,16 @@ local QAPanel = Class(Widget, function(self)
         BindHoverActions(item, { item.delete })
 
         item.SetInfo = function(_, data)
-            item.text:SetString(data.freq)
+            SetSafeTruncatedText(item.text, data.freq, 155, 24)
             item.backing:SetOnClick(function()
                 Announce(data.freq)
                 if QA.DATA.FREQ_AUTO_CLOSE then self:Hide() end
             end)
             item.delete:SetOnClick(function()
                 TheFrontEnd:PushScreen(ConfirmDialog(nil, LOCAL_STRINGS.TITLE_TEXT_SURE_TO_DELETE, function()
-                    table.remove(QA.DATA.FREQ_LIST, data.idx)
+                    if QA.DATA.FREQ_LIST then
+                        table.remove(QA.DATA.FREQ_LIST, data.idx)
+                    end
                     QA.SaveData(); self:Refresh()
                 end))
             end)
@@ -1205,6 +1375,11 @@ local QAPanel = Class(Widget, function(self)
 
     self.btn_close = AddBtn(0, -sy, 200, dy, s.BUTTON_TEXT_CLOSE, function() self:Hide() end)
     self:Refresh()
+
+    if GLOBAL.ThePlayer then
+        self.inst:ListenForEvent("death", function() self:ReleaseControllerLock() end, GLOBAL.ThePlayer)
+        self.inst:ListenForEvent("onremove", function() self:ReleaseControllerLock() end, GLOBAL.ThePlayer)
+    end
 end)
 
 function QAPanel:Toggle()
@@ -1312,7 +1487,7 @@ end
 function QAPanel:AcquireControllerLock()
     if not self._controller_locked then
         self._controller_locked = true
-        if GLOBAL.ThePlayer and GLOBAL.ThePlayer.components.playercontroller then
+        if GLOBAL.ThePlayer and GLOBAL.ThePlayer.components and GLOBAL.ThePlayer.components.playercontroller then
             GLOBAL.ThePlayer.components.playercontroller:Enable(false)
         end
         if GLOBAL.TheCamera then GLOBAL.TheCamera:SetControllable(false) end
@@ -1332,7 +1507,7 @@ function QAPanel:ReleaseControllerLock()
         self._controller_locked = false
         local hud = GLOBAL.ThePlayer and GLOBAL.ThePlayer.HUD
         if hud and hud.SetModFocus then hud:SetModFocus("NOMU_QA", "QAPanel", false) end
-        if GLOBAL.ThePlayer and GLOBAL.ThePlayer.components.playercontroller then
+        if GLOBAL.ThePlayer and GLOBAL.ThePlayer.components and GLOBAL.ThePlayer.components.playercontroller then
             GLOBAL.ThePlayer.components.playercontroller:Enable(true)
         end
         if GLOBAL.TheCamera then GLOBAL.TheCamera:SetControllable(true) end
@@ -1373,15 +1548,15 @@ function QAPanel:Hide(...)
 end
 
 function QAPanel:OnGainFocus()
-    if not self._controller_locked then
-        self.camera_controllable_reset = TheCamera:IsControllable()
-        TheCamera:SetControllable(false)
+    if not self._controller_locked and GLOBAL.TheCamera then
+        self.camera_controllable_reset = GLOBAL.TheCamera:IsControllable()
+        GLOBAL.TheCamera:SetControllable(false)
     end
 end
 
 function QAPanel:OnLoseFocus()
-    if not self._controller_locked then
-        TheCamera:SetControllable(self.camera_controllable_reset ~= nil and self.camera_controllable_reset or true)
+    if not self._controller_locked and GLOBAL.TheCamera then
+        GLOBAL.TheCamera:SetControllable(self.camera_controllable_reset ~= nil and self.camera_controllable_reset or true)
     end
 end
 
@@ -1467,17 +1642,19 @@ local function HookEmojiMenu(class_path, mode, get_textbox_fn)
             CreateEmojiAndPhraseMenu(self, mode)
         end
 
-        local function CleanEmojiMenu()
-            for _, v in ipairs(self.EM_all_widgets or {}) do if v and v.Kill then v:Kill() end end
-            if self.EM_input then self.EM_input:Remove(); self.EM_input = nil end
-        end
         if self.Kill then
             local old_Kill = self.Kill
-            function self:Kill(...) CleanEmojiMenu(); if old_Kill then return old_Kill(self, ...) end end
+            function self:Kill(...)
+                CleanupEmojiWidgets(self)
+                if old_Kill then return old_Kill(self, ...) end
+            end
         end
         if self.Close then
             local old_Close = self.Close
-            function self:Close(...) CleanEmojiMenu(); if old_Close then old_Close(self, ...) end end
+            function self:Close(...)
+                CleanupEmojiWidgets(self)
+                if old_Close then old_Close(self, ...) end
+            end
         end
 
         local textbox = get_textbox_fn(self)

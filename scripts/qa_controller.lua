@@ -11,6 +11,13 @@ local QA = GLOBAL.NOMU_QA
 local PlayMoveSound = QA.PlayMoveSound
 local IsChildOf = QA.IsChildOf
 
+local CONTROLLER_WHEEL_SLOTS = 8
+local CONTROLLER_WHEEL_RADIUS = 245
+local CONTROLLER_WHEEL_LABEL_WIDTH = 180
+local CONTROLLER_WHEEL_LABEL_HEIGHT = 75
+local CONTROLLER_WHEEL_TEXT_SIZE = 30
+local CONTROLLER_WHEEL_CENTER_Y_OFFSET = 60
+
 local function SetModHUDFocus(focusid, hasfocus)
     local hud = GLOBAL.ThePlayer and GLOBAL.ThePlayer.HUD
     if hud and hud.SetModFocus then
@@ -19,15 +26,31 @@ local function SetModHUDFocus(focusid, hasfocus)
 end
 
 local function StopPlayerActions(inst, pc)
-    if not inst then return end
+    if not (inst and inst:IsValid()) then return end
     inst:ClearBufferedAction()
     if pc and pc.locomotor then
         pc.locomotor:Stop()
         pc.locomotor:Clear()
     end
-    if inst.components.combat then
+    if inst.components and inst.components.combat then
         inst.components.combat:SetTarget(nil)
     end
+end
+
+local function FinishControllerAction(inst, pc, ...)
+    PlayMoveSound()
+    if pc and pc._qa_swallow_controls_fn and select("#", ...) > 0 then
+        pc:_qa_swallow_controls_fn(...)
+    end
+    StopPlayerActions(inst, pc)
+end
+
+local function GetControllerFocusEntity(pc)
+    if not pc then return nil end
+    return (pc.GetControllerTarget and pc:GetControllerTarget())
+        or pc.controller_target
+        or (pc.GetControllerAttackTarget and pc:GetControllerAttackTarget())
+        or pc.controller_attack_target
 end
 
 local function GetL3Control()
@@ -54,8 +77,9 @@ local function SafeAnnounceSlot(slot)
 end
 
 local function OpenQAPanel(controls)
-    if not controls or not controls.nomu_qa_panel then return end
-    StopPlayerActions(GLOBAL.ThePlayer, GLOBAL.ThePlayer and GLOBAL.ThePlayer.components.playercontroller)
+    if not (controls and controls.nomu_qa_panel) then return end
+    local player = GLOBAL.ThePlayer
+    StopPlayerActions(player, player and player.components and player.components.playercontroller)
     controls.nomu_qa_panel:Show()
     PlayMoveSound()
 end
@@ -77,7 +101,7 @@ local function IsAnyContainerOpen(inst)
 end
 
 local function GetCurrentInteractingSlot(hud)
-    if not hud or not hud.controls then return nil end
+    if not (hud and hud.controls) then return nil end
 
     local focus = GLOBAL.TheFrontEnd and GLOBAL.TheFrontEnd:GetFocusWidget()
     local cur, depth = focus, 0
@@ -103,14 +127,19 @@ local function GetCurrentInteractingSlot(hud)
     return nil
 end
 
-local CONTROLLER_WHEEL_SLOTS = 8
-local CONTROLLER_WHEEL_RADIUS = 245
-local CONTROLLER_WHEEL_LABEL_WIDTH = 180
-local CONTROLLER_WHEEL_LABEL_HEIGHT = 75
-local CONTROLLER_WHEEL_TEXT_SIZE = 30
-local CONTROLLER_WHEEL_CENTER_Y_OFFSET = 60
+local function IsSpecialSelectableEntity(ent)
+    return ent.prefab == "oasislake"
+        or ent.prefab == "icefishing_hole"
+        or ent.prefab == "oceanwhirlbigportal"
+        or ent.prefab == "willow_ember"
+        or (ent.prefab and string.find(ent.prefab, "sinkhole", 1, true))
+        or ent:HasTag("underwater_salvageable")
+        or (ent:HasTag("oceanfishable") and ent:HasTag("oceanfishinghookable"))
+end
 
--- 智能状态收集器
+--------------------------------------------------------------------------------
+-- 1. 智能状态收集器
+--------------------------------------------------------------------------------
 local function CollectPlayerStatusEntries(inst)
     local hud = inst and inst.HUD
     local controls = hud and hud.controls
@@ -128,19 +157,25 @@ local function CollectPlayerStatusEntries(inst)
         end
     end
 
-    local function AddBadge(widget, label, handler, force_visible)
+    local function AddBadge(widget, label, handler, force_visible, extra_payload)
         if widget and (force_visible or widget.shown) and handler then
             Add(label, function()
+                local prev_focus = widget.focus
                 widget.focus = true
-                local r = handler(hud, status, { widget = widget })
-                widget.focus = false
-                return r
+                local payload = { widget = widget }
+                if extra_payload then
+                    for k, v in pairs(extra_payload) do payload[k] = v end
+                end
+                local res = handler(hud, status, payload)
+                widget.focus = prev_focus
+                return res
             end)
         end
     end
 
     local season_w = controls.seasonclock or status.season
     local naught_w = status.naughtiness or status.naughtybadge
+    local luck_w = status.luck or status.luckbadge
     local modules_w = controls.secondary_status and controls.secondary_status.upgrademodulesdisplay
 
     local badge_defs = {
@@ -158,37 +193,41 @@ local function CollectPlayerStatusEntries(inst)
         { status.inspirationbadge,                     F.INSPIRATION,                QA.HandleSpecificMechanics },
         { status.wereness,                             F.LOG_METER,                  QA.HandlePlayerStats },
         { status.pethealthbadge,                       F.ABIGAIL,                    QA.HandleSpecificMechanics },
-        { modules_w,                                   F.ENERGY,                     QA.HandleSpecificMechanics },
+        { modules_w,                                   F.ENERGY,                     QA.HandleSpecificMechanics, false, { force_mode = "energy" } },
         { status.bloombadge,                           F.BLOOMNESS,                  QA.HandlePlayerStats },
         { naught_w,                                    F.NAUGHTINESS,                QA.HandlePlayerStats },
+        { luck_w,                                      CTRL.LUCK,                    QA.HandlePlayerStats },
         { status.fungusinfectionmeter,                 F.FUNGUS_INFECTION,           QA.HandlePlayerStats },
         { status.waterstomach,                         F.THIRST,                     QA.HandlePlayerStats },
     }
-    for _, def in ipairs(badge_defs) do AddBadge(def[1], def[2], def[3]) end
+    for _, def in ipairs(badge_defs) do
+        AddBadge(def[1], def[2], def[3], def[4], def[5])
+    end
 
     local platform = inst.GetCurrentPlatform and inst:GetCurrentPlatform()
-    if (platform and platform.components.healthsyncer) or (status.boatmeter and status.boatmeter.boat) then
+    if status.boatmeter and ((platform and platform.components and platform.components.healthsyncer) or status.boatmeter.boat) then
         AddBadge(status.boatmeter, F.BOAT, QA.HandleSpecificMechanics, true)
     end
 
     if controls.containers then
         for target_container, cwidget in pairs(controls.containers) do
-            if target_container and target_container:IsValid() and cwidget:IsVisible() then
+            if target_container and target_container:IsValid() and cwidget and cwidget:IsVisible() then
                 local crep = target_container.replica and target_container.replica.container
-                if crep and crep:GetNumSlots() > 0 then
+                if crep and crep.GetNumSlots and crep:GetNumSlots() > 0 then
                     Add(CTRL.OPEN_CONTAINER_SPACE, function()
-                        local total_slots = crep:GetNumSlots()
-                        local used_slots = 0
-                        for _ in pairs(crep:GetItems() or {}) do used_slots = used_slots + 1 end
-                        local c_name = (target_container.GetDisplayName and target_container:GetDisplayName())
-                            or STRINGS_QA.DEFAULT_CONTAINER_NAME
-                        local target_fmt = QA.SCHEME.SPACE.FORMATS.CONTAINER
+                        local space_fmts = QA.SCHEME and QA.SCHEME.SPACE and QA.SCHEME.SPACE.FORMATS
+                        local target_fmt = space_fmts and (space_fmts.CONTAINER or space_fmts.PLAYER)
+                        if not target_fmt then return false end
+
+                        local free_slots, total_slots = QA.GetContainerSlotStats(crep)
+                        local c_name = (type(target_container.GetDisplayName) == "function" and target_container:GetDisplayName())
+                            or STRINGS_QA.DEFAULT_CONTAINER_NAME or "容器"
                         return QA.Announce(GLOBAL.subfmt(target_fmt, {
-                            COUNT = total_slots - used_slots,
+                            COUNT = free_slots,
                             TOTAL = total_slots,
                             CONTAINER_NAME = c_name,
                             CONTAINER_CODE = target_container.prefab or "container"
-                        }))
+                        }), nil, nil, QA.GetStatementLoc("SPACE", "CONTAINER"))
                     end)
                     break
                 end
@@ -197,7 +236,7 @@ local function CollectPlayerStatusEntries(inst)
     end
 
     local b_hud = controls.BeefaloStatusBar
-    local is_riding = inst.replica.rider and inst.replica.rider:IsRiding()
+    local is_riding = inst.replica and inst.replica.rider and inst.replica.rider:IsRiding()
     if b_hud and (is_riding or (b_hud:IsVisible() and not b_hud.isHidden)) and QA.HandleBeefaloStats then
         local beef_badges = {
             { b_hud.healthBadge,        CTRL.BEEFALO_HEALTH },
@@ -207,7 +246,9 @@ local function CollectPlayerStatusEntries(inst)
         }
         for _, item in ipairs(beef_badges) do
             if item[1] then
-                Add(item[2], function() return QA.HandleBeefaloStats(hud, status, { widget = item[1] }) end)
+                Add(item[2], function()
+                    return QA.HandleBeefaloStats(hud, status, { widget = item[1] })
+                end)
             end
         end
         if b_hud.timerBadge and (is_riding or (b_hud.bucktime and b_hud.bucktime > 0) or b_hud.timerBadge:IsVisible()) then
@@ -219,27 +260,43 @@ local function CollectPlayerStatusEntries(inst)
         local mount = inst.replica.rider:GetMount()
         if mount and mount:IsValid() and mount:HasTag("beefalo") then
             Add(CTRL.BEEFALO_HEALTH, function()
-                local qa_beef = QA.SCHEME.BEEFALO
-                if not qa_beef then return false end
-                local pct = mount.replica.health and mount.replica.health:GetPercent() or 1
+                local qa_beef = QA.SCHEME and QA.SCHEME.BEEFALO
+                if not (qa_beef and qa_beef.FORMATS and qa_beef.FORMATS.HEALTH) then return false end
+                local pct = (mount.replica and mount.replica.health and mount.replica.health:GetPercent()) or 1
                 local state = pct < 0.25 and "HEALTH_LOW" or (pct > 0.8 and "HEALTH_HIGH" or "HEALTH_NORMAL")
-                local msg = GLOBAL.subfmt(qa_beef.MAPPINGS.DEFAULT.MESSAGE[state], { PCT = math.floor(pct * 100 + 0.5) })
-                return QA.Announce(GLOBAL.subfmt(qa_beef.FORMATS.HEALTH, { MESSAGE = msg }))
+                local msg_fmt = QA.GetMapping(qa_beef, "MESSAGE", state)
+                if not msg_fmt then return false end
+                local msg = GLOBAL.subfmt(msg_fmt, { PCT = math.floor(pct * 100 + 0.5) })
+                return QA.Announce(GLOBAL.subfmt(qa_beef.FORMATS.HEALTH, { MESSAGE = msg }), nil, nil, QA.GetStatementLoc("BEEFALO", "HEALTH"))
             end)
         end
     end
 
     local medal_panel = (hud.owner and hud.owner.medalBuffPanel) or controls.medalBuffPanel
     if medal_panel and medal_panel.shown and QA.HandleExternalMods then
-        Add(F.MEDAL_BUFF, function() return QA.HandleExternalMods(hud, status, { widget = medal_panel }) end)
+        Add(F.MEDAL_BUFF, function()
+            return QA.HandleExternalMods(hud, status, { widget = medal_panel })
+        end)
     end
 
     return entries
 end
 
+--------------------------------------------------------------------------------
+-- 2. HUD、物品栏与制作栏手柄交互 Hook
+--------------------------------------------------------------------------------
 AddClassPostConstruct("screens/playerhud", function(self)
+    local function CancelSlotYTask()
+        if self._qa_slot_y_task then
+            self._qa_slot_y_task:Cancel()
+            self._qa_slot_y_task = nil
+        end
+    end
+
+    self.inst:ListenForEvent("onremove", CancelSlotYTask)
+
     local function ShouldBlockSelfInspect()
-        local pc = GLOBAL.ThePlayer and GLOBAL.ThePlayer.components.playercontroller
+        local pc = GLOBAL.ThePlayer and GLOBAL.ThePlayer.components and GLOBAL.ThePlayer.components.playercontroller
         return (self.IsControllerInventoryOpen and self:IsControllerInventoryOpen())
             or (self.controls and self.controls.inv and self.controls.inv.open)
             or (self.IsCraftingOpen and self:IsCraftingOpen())
@@ -265,7 +322,7 @@ AddClassPostConstruct("screens/playerhud", function(self)
             return self.controls.nomu_qa_panel:OnControl(control, down)
         end
 
-        local pc = GLOBAL.ThePlayer and GLOBAL.ThePlayer.components.playercontroller
+        local pc = GLOBAL.ThePlayer and GLOBAL.ThePlayer.components and GLOBAL.ThePlayer.components.playercontroller
         if pc and pc._qa_wheel_mode and pc._qa_handle_wheel_control and pc:_qa_handle_wheel_control(control, down) then
             return true
         end
@@ -275,36 +332,31 @@ AddClassPostConstruct("screens/playerhud", function(self)
             or control == GLOBAL.CONTROL_INSPECT)
 
         if GLOBAL.TheInput:ControllerAttached() and is_y_key and IsAnyContainerOpen(self.owner) then
-            local active_item = self.owner.replica.inventory and self.owner.replica.inventory:GetActiveItem()
-            if active_item == nil then
+            local inv = self.owner and self.owner.replica and self.owner.replica.inventory
+            if inv and inv:GetActiveItem() == nil then
                 local slot = GetCurrentInteractingSlot(self)
                 if slot then
                     if down then
                         self._qa_slot_y_held = false
-                        if self._qa_slot_y_task then self._qa_slot_y_task:Cancel(); self._qa_slot_y_task = nil end
+                        CancelSlotYTask()
                         self._qa_slot_y_task = self.inst:DoTaskInTime(0.35, function()
                             self._qa_slot_y_held = true
                             self._qa_slot_y_task = nil
-                            if pc and pc._qa_open_status_wheel then
+                            if self.inst:IsValid() and pc and pc._qa_open_status_wheel then
                                 pc:_qa_open_status_wheel()
-                                PlayMoveSound()
                             end
                         end)
                     else
                         if self._qa_slot_y_task ~= nil then
-                            self._qa_slot_y_task:Cancel()
-                            self._qa_slot_y_task = nil
+                            CancelSlotYTask()
                             if not self._qa_slot_y_held and SafeAnnounceSlot(slot) then
-                                PlayMoveSound()
-                                if pc and pc._qa_swallow_controls_fn then
-                                    pc:_qa_swallow_controls_fn(
-                                        GLOBAL.CONTROL_USE_ITEM_ON_ITEM,
-                                        GLOBAL.CONTROL_INVENTORY_EXAMINE,
-                                        GLOBAL.CONTROL_INSPECT,
-                                        GLOBAL.CONTROL_INSPECT_SELF
-                                    )
-                                end
-                                StopPlayerActions(self.owner, pc)
+                                FinishControllerAction(
+                                    self.owner, pc,
+                                    GLOBAL.CONTROL_USE_ITEM_ON_ITEM,
+                                    GLOBAL.CONTROL_INVENTORY_EXAMINE,
+                                    GLOBAL.CONTROL_INSPECT,
+                                    GLOBAL.CONTROL_INSPECT_SELF
+                                )
                             end
                         end
                         self._qa_slot_y_held = false
@@ -329,26 +381,35 @@ AddClassPostConstruct("widgets/inventorybar", function(self)
             return
         end
 
-        if self.actionstring and self.actionstring.shown then
+        if self.actionstring and self.actionstring.shown and self.actionstringbody then
             local STRINGS_CTRL = GLOBAL.STRINGS.NOMU_QA and GLOBAL.STRINGS.NOMU_QA.CONTROLLER or {}
-            local y_btn_name = GLOBAL.TheInput:GetLocalizedControl(GLOBAL.TheInput:GetControllerID(), GLOBAL.CONTROL_USE_ITEM_ON_ITEM)
-            local hint = GLOBAL.subfmt(STRINGS_CTRL.HINT_INV_ANNOUNCE, { BTN = y_btn_name })
-            local current_body = self.actionstringbody:GetString() or ""
-            if current_body ~= "" and not string.find(current_body, hint, 1, true) then
-                self.actionstringbody:SetString(hint .. "\n" .. current_body)
+            if STRINGS_CTRL.HINT_INV_ANNOUNCE then
+                local y_btn_name = GLOBAL.TheInput:GetLocalizedControl(GLOBAL.TheInput:GetControllerID(), GLOBAL.CONTROL_USE_ITEM_ON_ITEM)
+                local hint = GLOBAL.subfmt(STRINGS_CTRL.HINT_INV_ANNOUNCE, { BTN = y_btn_name })
+                local current_body = self.actionstringbody:GetString() or ""
+                if current_body ~= "" and not string.find(current_body, hint, 1, true) then
+                    self.actionstringbody:SetString(hint .. "\n" .. current_body)
+                end
             end
         end
     end
 end)
 
 AddClassPostConstruct("widgets/redux/craftingmenu_hud", function(self)
+    local function CancelL3Task()
+        if self._qa_l3_task then
+            self._qa_l3_task:Cancel()
+            self._qa_l3_task = nil
+        end
+    end
+
+    self.inst:ListenForEvent("onremove", CancelL3Task)
+
     local function AnnounceCrafting(recipe, force_ingredients)
-        if not recipe or not QA.AnnounceMergedRecipe then return end
+        if not (recipe and QA.AnnounceMergedRecipe and self.owner and self.owner.replica) then return end
         QA.AnnounceMergedRecipe(recipe, self.owner.replica.builder, self.owner.replica.inventory, self.owner, nil, force_ingredients)
-        PlayMoveSound()
-        local pc = self.owner and self.owner.components.playercontroller
-        if pc and pc._qa_swallow_controls_fn then pc:_qa_swallow_controls_fn(GetL3Control()) end
-        StopPlayerActions(self.owner, pc)
+        local pc = self.owner.components and self.owner.components.playercontroller
+        FinishControllerAction(self.owner, pc, GetL3Control())
     end
 
     local old_OnControl = self.OnControl
@@ -377,16 +438,17 @@ AddClassPostConstruct("widgets/redux/craftingmenu_hud", function(self)
                         return true
                     end
                     self._qa_l3_held = false
-                    if self._qa_l3_task then self._qa_l3_task:Cancel(); self._qa_l3_task = nil end
+                    CancelL3Task()
                     self._qa_l3_task = self.inst:DoTaskInTime(0.35, function()
                         self._qa_l3_held = true
                         self._qa_l3_task = nil
-                        AnnounceCrafting(recipe, true)
+                        if self.inst:IsValid() and self:IsCraftingOpen() then
+                            AnnounceCrafting(recipe, true)
+                        end
                     end)
                 else
                     if self._qa_l3_task ~= nil then
-                        self._qa_l3_task:Cancel()
-                        self._qa_l3_task = nil
+                        CancelL3Task()
                         if not self._qa_l3_held then AnnounceCrafting(recipe, false) end
                     end
                     self._qa_l3_held = false
@@ -402,18 +464,23 @@ AddClassPostConstruct("widgets/redux/craftingmenu_hud", function(self)
         if old_RefreshCraftingHelpText then old_RefreshCraftingHelpText(self, ...) end
         if self.is_open and GLOBAL.TheInput:ControllerAttached() and self.nav_hint then
             local STRINGS_CTRL = GLOBAL.STRINGS.NOMU_QA and GLOBAL.STRINGS.NOMU_QA.CONTROLLER or {}
-            local l3_btn = GLOBAL.TheInput:GetLocalizedControl(GLOBAL.TheInput:GetControllerID(), GetL3Control())
-            local hint_add = GLOBAL.subfmt(STRINGS_CTRL.HINT_CRAFT_COMBINED, { BTN = l3_btn })
-            local current_hint = self.nav_hint:GetString() or ""
-            if not string.find(current_hint, hint_add, 1, true) then
-                self.nav_hint:SetString(current_hint .. "   " .. hint_add)
+            if STRINGS_CTRL.HINT_CRAFT_COMBINED then
+                local l3_btn = GLOBAL.TheInput:GetLocalizedControl(GLOBAL.TheInput:GetControllerID(), GetL3Control())
+                local hint_add = GLOBAL.subfmt(STRINGS_CTRL.HINT_CRAFT_COMBINED, { BTN = l3_btn })
+                local current_hint = self.nav_hint:GetString() or ""
+                if not string.find(current_hint, hint_add, 1, true) then
+                    self.nav_hint:SetString(current_hint .. "   " .. hint_add)
+                end
             end
         end
     end
 end)
 
+--------------------------------------------------------------------------------
+-- 3. 控制器轮盘系统与长按探测
+--------------------------------------------------------------------------------
 local function IsEntityInScreen(ent)
-    if not ent or not ent:IsValid() or not ent.Transform then return false end
+    if not (ent and ent:IsValid() and ent.Transform) then return false end
     local wx, wy, wz
     if ent.AnimState then wx, wy, wz = ent.AnimState:GetSymbolPosition("", 0, 0, 0) end
     if wx == nil then wx, wy, wz = ent.Transform:GetWorldPosition() end
@@ -426,7 +493,10 @@ AddComponentPostInit("playercontroller", function(self, inst)
     if inst ~= GLOBAL.ThePlayer then return end
 
     local function CancelHoldTask()
-        if self._qa_hold_task then self._qa_hold_task:Cancel(); self._qa_hold_task = nil end
+        if self._qa_hold_task then
+            self._qa_hold_task:Cancel()
+            self._qa_hold_task = nil
+        end
         self._qa_initial_focus_ent = nil
     end
 
@@ -465,6 +535,11 @@ AddComponentPostInit("playercontroller", function(self, inst)
 
     local function ExitWheelMode()
         CancelHoldTask()
+        if self._qa_swallow_task then
+            self._qa_swallow_task:Cancel()
+            self._qa_swallow_task = nil
+        end
+        self._qa_swallowed = nil
         ClearHighlight()
         SetModHUDFocus("ControllerWheel", false)
         if GLOBAL.TheCamera then GLOBAL.TheCamera:SetControllable(true) end
@@ -477,7 +552,7 @@ AddComponentPostInit("playercontroller", function(self, inst)
     end
 
     local function EnsureWheelUI()
-        if self._qa_wheel_root or not inst.HUD or not inst.HUD.controls then return end
+        if self._qa_wheel_root or not (inst.HUD and inst.HUD.controls) then return end
         local root = inst.HUD.controls:AddChild(Widget("nomu_qa_wheel"))
         root:SetPosition(0, 0)
         root.title = root:AddChild(Text(GLOBAL.HEADERFONT, 32, ""))
@@ -525,7 +600,8 @@ AddComponentPostInit("playercontroller", function(self, inst)
         local first = (page - 1) * CONTROLLER_WHEEL_SLOTS + 1
         local count = math.min(CONTROLLER_WHEEL_SLOTS, #entries - first + 1)
 
-        root.title:SetString(GLOBAL.subfmt(STRINGS_CTRL.WHEEL_TITLE_FMT, {
+        local title_fmt = STRINGS_CTRL.WHEEL_TITLE_FMT or "{TITLE} ({INDEX}/{TOTAL})"
+        root.title:SetString(GLOBAL.subfmt(title_fmt, {
             TITLE = is_status and (STRINGS_CTRL.WHEEL_TITLE_STATUS or "") or (STRINGS_CTRL.WHEEL_TITLE_ENTITY or ""),
             INDEX = selected,
             TOTAL = #entries,
@@ -594,19 +670,33 @@ AddComponentPostInit("playercontroller", function(self, inst)
     end
 
     local function CollectNearbyEntities(focus_ent)
+        if not (inst and inst:IsValid() and inst.Transform) then return {} end
+
         local px, py, pz = inst.Transform:GetWorldPosition()
-        local ents = GLOBAL.TheSim:FindEntities(px, py, pz, 30, nil, { "FX", "DECOR", "INLIMBO", "NOCLICK" })
+        local ents = GLOBAL.TheSim:FindEntities(px, py, pz, 30, nil, { "FX", "DECOR", "INLIMBO" })
         local list, seen = {}, {}
 
-        if focus_ent and focus_ent:IsValid() and focus_ent ~= inst and focus_ent.prefab and focus_ent.AnimState and IsEntityInScreen(focus_ent) then
+        local function IsCollectable(ent)
+            if not (ent and ent:IsValid() and ent ~= inst and ent.prefab and ent.AnimState and ent.entity and ent.entity:IsVisible()) then
+                return false
+            end
+            if ent:HasTag("NOCLICK") and not IsSpecialSelectableEntity(ent) then
+                return false
+            end
+            return IsEntityInScreen(ent)
+        end
+
+        if IsCollectable(focus_ent) then
             local found = false
-            for _, ent in ipairs(ents) do if ent == focus_ent then found = true; break end end
+            for _, ent in ipairs(ents) do
+                if ent == focus_ent then found = true; break end
+            end
             if not found then table.insert(ents, 1, focus_ent) end
         end
 
         for _, ent in ipairs(ents) do
-            if ent ~= inst and ent:IsValid() and ent.prefab and ent.AnimState and IsEntityInScreen(ent) then
-                local raw_name = (ent.GetDisplayName and type(ent.GetDisplayName) == "function") and ent:GetDisplayName() or ent.prefab
+            if IsCollectable(ent) then
+                local raw_name = (type(ent.GetDisplayName) == "function" and ent:GetDisplayName()) or ent.name or ent.prefab
                 local key = ent.prefab .. "_" .. raw_name
                 local s = ent.replica and ent.replica.stackable and ent.replica.stackable:StackSize() or 1
 
@@ -629,11 +719,13 @@ AddComponentPostInit("playercontroller", function(self, inst)
                 if item.target == focus_ent then focus_idx = idx; break end
             end
             if not focus_idx then
-                local raw_name = (focus_ent.GetDisplayName and type(focus_ent.GetDisplayName) == "function") and focus_ent:GetDisplayName() or focus_ent.prefab
-                local focus_key = focus_ent.prefab .. "_" .. raw_name
+                local raw_name = (type(focus_ent.GetDisplayName) == "function" and focus_ent:GetDisplayName()) or focus_ent.name or focus_ent.prefab or ""
+                local focus_key = tostring(focus_ent.prefab) .. "_" .. raw_name
                 for idx, item in ipairs(list) do
-                    if item.target and (item.target.prefab .. "_" .. item.name) == focus_key then
-                        item.target = focus_ent; focus_idx = idx; break
+                    if item.target and (tostring(item.target.prefab) .. "_" .. item.name) == focus_key then
+                        item.target = focus_ent
+                        focus_idx = idx
+                        break
                     end
                 end
             end
@@ -670,30 +762,35 @@ AddComponentPostInit("playercontroller", function(self, inst)
         if not self._qa_wheel_mode then return false end
         StopPlayerActions(inst, self)
 
-        if control == GLOBAL.CONTROL_MOVE_UP or control == GLOBAL.CONTROL_MOVE_DOWN or control == GLOBAL.CONTROL_MOVE_LEFT or control == GLOBAL.CONTROL_MOVE_RIGHT then
+        if control == GLOBAL.CONTROL_MOVE_UP or control == GLOBAL.CONTROL_MOVE_DOWN
+            or control == GLOBAL.CONTROL_MOVE_LEFT or control == GLOBAL.CONTROL_MOVE_RIGHT then
             if down then
-                local x = (GLOBAL.TheInput:IsControlPressed(GLOBAL.CONTROL_MOVE_RIGHT) and 1 or 0) - (GLOBAL.TheInput:IsControlPressed(GLOBAL.CONTROL_MOVE_LEFT) and 1 or 0)
-                local y = (GLOBAL.TheInput:IsControlPressed(GLOBAL.CONTROL_MOVE_UP) and 1 or 0) - (GLOBAL.TheInput:IsControlPressed(GLOBAL.CONTROL_MOVE_DOWN) and 1 or 0)
+                local x = (GLOBAL.TheInput:IsControlPressed(GLOBAL.CONTROL_MOVE_RIGHT) and 1 or 0)
+                    - (GLOBAL.TheInput:IsControlPressed(GLOBAL.CONTROL_MOVE_LEFT) and 1 or 0)
+                local y = (GLOBAL.TheInput:IsControlPressed(GLOBAL.CONTROL_MOVE_UP) and 1 or 0)
+                    - (GLOBAL.TheInput:IsControlPressed(GLOBAL.CONTROL_MOVE_DOWN) and 1 or 0)
                 if x ~= 0 or y ~= 0 then
                     local targets = self._qa_wheel_targets or {}
                     local page = self._qa_wheel_page or 1
                     local first = (page - 1) * CONTROLLER_WHEEL_SLOTS + 1
                     local count = math.min(CONTROLLER_WHEEL_SLOTS, #targets - first + 1)
-                    local best_idx, best_dot = 1, -math.huge
-
-                    for slot_i = 1, count do
-                        local s_angle = math.pi * 0.5 - (slot_i - 1) * math.pi * 2 / count
-                        local dot = math.cos(s_angle) * x + math.sin(s_angle) * y
-                        if dot > best_dot then best_dot = dot; best_idx = first + slot_i - 1 end
+                    if count > 0 then
+                        local best_idx, best_dot = first, -math.huge
+                        for slot_i = 1, count do
+                            local s_angle = math.pi * 0.5 - (slot_i - 1) * math.pi * 2 / count
+                            local dot = math.cos(s_angle) * x + math.sin(s_angle) * y
+                            if dot > best_dot then best_dot = dot; best_idx = first + slot_i - 1 end
+                        end
+                        self._qa_wheel_index = best_idx
+                        SetSelectedTarget(targets[best_idx])
                     end
-                    self._qa_wheel_index = best_idx
-                    SetSelectedTarget(targets[best_idx])
                 end
             end
             return true
 
         elseif (control == GLOBAL.CONTROL_ROTATE_LEFT or control == GLOBAL.CONTROL_ROTATE_RIGHT) and down then
-            local p_max = math.ceil(#self._qa_wheel_targets / CONTROLLER_WHEEL_SLOTS)
+            local p_max = math.max(1, math.ceil(#(self._qa_wheel_targets or {}) / CONTROLLER_WHEEL_SLOTS))
+            if p_max <= 1 then return true end
             local step = (control == GLOBAL.CONTROL_ROTATE_LEFT) and -2 or 0
             self._qa_wheel_page = ((self._qa_wheel_page + step + p_max) % p_max) + 1
             self._qa_wheel_index = (self._qa_wheel_page - 1) * CONTROLLER_WHEEL_SLOTS + 1
@@ -708,21 +805,20 @@ AddComponentPostInit("playercontroller", function(self, inst)
                 elseif self._qa_wheel_target and QA.AnnounceEntity then
                     QA.AnnounceEntity(self._qa_wheel_target, false)
                 end
-                PlayMoveSound()
             end
-            self:_qa_swallow_controls_fn(
+            ExitWheelMode()
+            FinishControllerAction(
+                inst, self,
                 GLOBAL.CONTROL_ACCEPT, GLOBAL.CONTROL_ACTION,
                 GLOBAL.CONTROL_CONTROLLER_ACTION, GLOBAL.CONTROL_INVENTORY_USEONSELF, GLOBAL.CONTROL_PRIMARY
             )
-            StopPlayerActions(inst, self)
-            ExitWheelMode()
             return true
 
         elseif control == GLOBAL.CONTROL_CANCEL or control == GLOBAL.CONTROL_CONTROLLER_ALTACTION then
             if down then
+                ExitWheelMode()
                 self:_qa_swallow_controls_fn(GLOBAL.CONTROL_CANCEL, GLOBAL.CONTROL_CONTROLLER_ALTACTION)
                 StopPlayerActions(inst, self)
-                ExitWheelMode()
             end
             return true
         end
@@ -759,13 +855,14 @@ AddComponentPostInit("playercontroller", function(self, inst)
                     if down then
                         CancelHoldTask()
                         self._qa_hold_elapsed = false
-                        self._qa_initial_focus_ent = self:GetControllerTarget() or self.controller_target or self:GetControllerAttackTarget() or self.controller_attack_target
+                        self._qa_initial_focus_ent = GetControllerFocusEntity(self)
 
                         self._qa_hold_task = inst:DoTaskInTime(0.45, function()
                             self._qa_hold_task = nil
                             self._qa_hold_elapsed = true
-                            local cur_target = self:GetControllerTarget() or self.controller_target or self:GetControllerAttackTarget() or self.controller_attack_target
-                            OpenWheelInternal("ENTITIES", cur_target or self._qa_initial_focus_ent)
+                            if inst:IsValid() then
+                                OpenWheelInternal("ENTITIES", GetControllerFocusEntity(self) or self._qa_initial_focus_ent)
+                            end
                         end)
                         return true
                     else
@@ -792,6 +889,9 @@ AddComponentPostInit("playercontroller", function(self, inst)
     inst:ListenForEvent("onremove", ExitWheelMode)
 end)
 
+--------------------------------------------------------------------------------
+-- 4. 命令轮盘快捷面板入口注入
+--------------------------------------------------------------------------------
 AddClassPostConstruct("widgets/controls", function(self)
     if self.commandwheel then
         local old_SetItems = self.commandwheel.SetItems
@@ -810,7 +910,11 @@ AddClassPostConstruct("widgets/controls", function(self)
                         normal = "command_talk.tex",
                         execute = function()
                             if self.owner and self.owner.HUD then self.owner.HUD:CloseCommandWheel() end
-                            self.inst:DoTaskInTime(0.15, function() OpenQAPanel(self) end)
+                            self.inst:DoTaskInTime(0.15, function()
+                                if self.inst and self.inst:IsValid() then
+                                    OpenQAPanel(self)
+                                end
+                            end)
                         end,
                     })
                 end
@@ -818,15 +922,5 @@ AddClassPostConstruct("widgets/controls", function(self)
             return old_SetItems(w, items, radius, focus_radius, ...)
         end
         self:BuildCommandWheel()
-    end
-
-    if self.nomu_qa_panel then
-        local old_Hide = self.nomu_qa_panel.Hide
-        self.nomu_qa_panel.Hide = function(p, ...)
-            if p.focus then p:ClearFocus() end
-            SetModHUDFocus("QAPanel", false)
-            if GLOBAL.TheCamera then GLOBAL.TheCamera:SetControllable(true) end
-            if old_Hide then return old_Hide(p, ...) end
-        end
     end
 end)
