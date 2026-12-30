@@ -944,11 +944,12 @@ local function HookScrollListWidgets(scroll_list, get_targets_fn, logic_fn, widt
     end
 end
 
-local function AnnouncePlayerField(action_type, target_name, userid, badge, score)
+local function AnnouncePlayerField(action_type, target_name, userid, badge, client)
     local qa_player = QA.SCHEME and QA.SCHEME.PLAYER
     if not (qa_player and qa_player.FORMATS) then return false end
 
     if action_type == "perf" then
+        local score = client and (client.performance ~= nil and client.performance or client.netscore)
         local status_key = (score == nil and "UNKNOWN") or (score <= 0 and "GOOD") or (score == 1 and "OK") or "BAD"
         local status_str = QA.GetMapping(qa_player, "PERF_STATUS", status_key)
             or (GLOBAL.STRINGS.DEFAULT_NOMU_QA and GLOBAL.STRINGS.DEFAULT_NOMU_QA.PLAYER.MAPPINGS.DEFAULT.PERF_STATUS[status_key])
@@ -1158,16 +1159,15 @@ AddClassPostConstruct("screens/playerstatusscreen", function(self)
             end
         end
 
-        for _, w in ipairs(self.player_widgets or {}) do
+        for i, w in ipairs(self.player_widgets or {}) do
             if w.focus and w.displayName then
                 if w.name and w.name.focus then
                     return AnnouncePlayerField("greet", w.displayName, w.userid)
                 elseif w.adminBadge and w.adminBadge.shown and w.adminBadge.focus then
                     return AnnouncePlayerField("admin", w.displayName, w.userid)
                 elseif w.perf and w.perf.shown and w.perf.focus then
-                    local client = GLOBAL.TheNet:GetClientTableForUser(w.userid)
-                    local score = client and (client.performance ~= nil and client.performance or client.netscore)
-                    return AnnouncePlayerField("perf", w.displayName, w.userid, nil, score)
+                    local client = (GLOBAL.TheNet:GetClientTable() or {})[i]
+                    return AnnouncePlayerField("perf", w.displayName, w.userid, nil, client)
                 elseif w.profileFlair and w.profileFlair.shown and w.profileFlair.focus and w.characterBadge then
                     return AnnouncePlayerField("character", w.displayName, w.userid, w.characterBadge)
                 elseif w.age and w.age.shown and w.age.focus and #(w.age:GetString() or "") > 0 then
@@ -1225,7 +1225,7 @@ AddClassPostConstruct("widgets/redux/playerlist", function(self)
         end
 
         if self.scroll_list and self.scroll_list.widgets_to_update then
-            for _, w in ipairs(self.scroll_list.widgets_to_update) do
+            for i, w in ipairs(self.scroll_list.widgets_to_update) do
                 if not w._qa_hooked then
                     w._qa_hooked = true
                     local function HookChild(child, action_type)
@@ -1233,10 +1233,9 @@ AddClassPostConstruct("widgets/redux/playerlist", function(self)
                         child:SetClickable(true)
                         child:SetHoverText(LOCAL_STRINGS.HOVER_TEXT_ANNOUNCE)
                         InjectAltAccept(child, function()
-                            local client = GLOBAL.TheNet:GetClientTableForUser(w.userid)
+                            local client = self.scroll_list.items[(self.scroll_list.displayed_start_index or 0) + i]
                             local target_name = client and client.name or LOCAL_STRINGS.UNKNOWN_NAME or "未知名称"
-                            local score = client and (client.performance ~= nil and client.performance or client.netscore)
-                            AnnouncePlayerField(action_type, target_name, w.userid, w.characterBadge, score)
+                            AnnouncePlayerField(action_type, target_name, w.userid, w.characterBadge, client)
                             return true
                         end)
                     end
